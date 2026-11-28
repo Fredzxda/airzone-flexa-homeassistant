@@ -1,0 +1,96 @@
+"""Serialized, verified register transactions independent of Home Assistant."""
+import asyncio
+from dataclasses import dataclass
+from typing import Protocol
+
+from .registers import masked_value
+
+
+class TransportError(Exception):
+    """Retryable transport failure."""
+
+
+class Transport(Protocol):
+    async def read(self, address: int) -> int: ...
+    async def write(self, address: int, value: int) -> None: ...
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str
+    value: int | None
+    attempts: int
+
+
+class CommandManager:
+    """Bound concurrent callers; release the bus between retries."""
+
+    def __init__(self, transport: Transport, *, capacity=32, retry_delay=5.0):
+        self.transport = transport
+        self.capacity = capacity
+        self.retry_delay = retry_delay
+        self.lock = asyncio.Lock()
+        self.pending = 0
+        self.generation = 0
+        self.suspended = False
+
+    def suspend(self):
+        """Invalidate outstanding requests; caller must drain before reset."""
+        self.suspended = True
+        self.generation += 1
+
+    async def drain(self):
+        async with self.lock:
+            pass
+
+    def resume(self):
+        self.suspended = False
+
+    async def execute(self, address: int, *, value: int | None = None,
+                      mask: int = 0xffff, timeout: float = 120,
+                      presence_mask: int = 0, health_probe: bool = False) -> Result:
+        if not 0 <= address <= 65535 or not 0 < mask <= 65535:
+            raise ValueError("Invalid address or mask")
+        if value is not None and not 0 <= value <= 65535:
+            raise ValueError("Invalid value")
+        if timeout <= 0 or not 0 <= presence_mask <= 65535:
+            raise ValueError("Invalid timeout or presence mask")
+        if health_probe and value is not None:
+            raise ValueError("Health probes must be read only")
+        if self.pending >= self.capacity:
+            return Result("queue_full", None, 0)
+        self.pending += 1
+        generation = self.generation
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        attempts = 0
+        observed = None
+        try:
+            while loop.time() < deadline:
+                if generation != self.generation or (self.suspended and not health_probe):
+                    return Result("suspended", observed, attempts)
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        async with self.lock:
+                            if generation != self.generation or (self.suspended and not health_probe):
+                                return Result("suspended", observed, attempts)
+                            attempts += 1
+                            if presence_mask and (await self.transport.read(9) & presence_mask) != presence_mask:
+                                raise TransportError("Zone absent")
+                            observed = await self.transport.read(address)
+                            if value is None or observed & mask == value & mask:
+                                return Result("confirmed", observed, attempts)
+                            if generation != self.generation:
+                                return Result("suspended", observed, attempts)
+                            await self.transport.write(address, masked_value(observed, value, mask))
+                            observed = await self.transport.read(address)
+                            if observed & mask == value & mask:
+                                return Result("confirmed", observed, attempts)
+                except TransportError:
+                    pass
+                except TimeoutError:
+                    break
+                await asyncio.sleep(min(self.retry_delay, max(0, deadline-loop.time())))
+            return Result("expired", observed, attempts)
+        finally:
+            self.pending -= 1
