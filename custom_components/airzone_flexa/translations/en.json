@@ -2,6 +2,12 @@
   "config": {
     "abort": {
       "development_only": "This development version is not ready for installation."
+    },
+    "step": {
+      "user": {
+        "title": "Airzone Flexa",
+        "description": "Development version. Installation unavailable."
+      }
     }
   }
 }
