@@ -33,6 +33,7 @@ class CommandManager:
         self.pending = 0
         self.generation = 0
         self.suspended = False
+        self.active_writes = {}
 
     def suspend(self):
         """Invalidate outstanding requests; caller must drain before reset."""
@@ -60,6 +61,13 @@ class CommandManager:
         if self.pending >= self.capacity:
             return Result("queue_full", None, 0)
         self.pending += 1
+        token = object()
+        obsolete = asyncio.Event()
+        if value is not None:
+            for old_address, old_mask, old_event in self.active_writes.values():
+                if old_address == address and old_mask & mask:
+                    old_event.set()
+            self.active_writes[token] = (address, mask, obsolete)
         generation = self.generation
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -67,6 +75,8 @@ class CommandManager:
         observed = None
         try:
             while loop.time() < deadline:
+                if obsolete.is_set():
+                    return Result("superseded", observed, attempts)
                 if generation != self.generation or (self.suspended and not health_probe):
                     return Result("suspended", observed, attempts)
                 try:
@@ -74,23 +84,39 @@ class CommandManager:
                         async with self.lock:
                             if generation != self.generation or (self.suspended and not health_probe):
                                 return Result("suspended", observed, attempts)
+                            if obsolete.is_set():
+                                return Result("superseded", observed, attempts)
                             attempts += 1
                             if presence_mask and (await self.transport.read(9) & presence_mask) != presence_mask:
                                 raise TransportError("Zone absent")
                             observed = await self.transport.read(address)
+                            if obsolete.is_set():
+                                return Result("superseded", observed, attempts)
+                            if generation != self.generation:
+                                return Result("suspended", observed, attempts)
                             if value is None or observed & mask == value & mask:
                                 return Result("confirmed", observed, attempts)
                             if generation != self.generation:
                                 return Result("suspended", observed, attempts)
                             await self.transport.write(address, masked_value(observed, value, mask))
                             observed = await self.transport.read(address)
+                            if obsolete.is_set():
+                                return Result("superseded", observed, attempts)
+                            if generation != self.generation:
+                                return Result("suspended", observed, attempts)
                             if observed & mask == value & mask:
                                 return Result("confirmed", observed, attempts)
                 except TransportError:
                     pass
                 except TimeoutError:
                     break
-                await asyncio.sleep(min(self.retry_delay, max(0, deadline-loop.time())))
+                try:
+                    await asyncio.wait_for(obsolete.wait(), min(self.retry_delay, max(0, deadline-loop.time())))
+                except TimeoutError:
+                    pass
+                if obsolete.is_set():
+                    return Result("superseded", observed, attempts)
             return Result("expired", observed, attempts)
         finally:
+            self.active_writes.pop(token, None)
             self.pending -= 1
