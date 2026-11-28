@@ -1,0 +1,8 @@
+# Restoration design
+
+The pure planner is not an executable maintenance procedure yet.
+Before any temporary setpoint write, persist a complete verified snapshot for all configured zones. Use fresh reads after the power cycle, compare with last confirmed pre-cycle settings, and stop on missing or inconsistent values rather than inventing defaults. The saved limits are target endpoints, not registers to overwrite. Confirm the global operating mode is suitable for the physical procedure; register confirmation alone cannot establish damper position.
+
+An exclusive maintenance owner must span power cycling, presence checks, the staged plan and compensation. Ordinary writes and polling must remain suspended throughout. Maintenance reads/writes must use the same serialized transport, presence checks and verified masked writes. Each stage must finish before the next stage; use bounded per-zone attempts and revisit failed zones without blocking healthy zones indefinitely. On any failure or cancellation after temporary writes, prioritize restoring original targets and owned state bits; persist unresolved obligations and report expected/observed values. Never declare success until final readback. Retry restoration without another power cycle. On startup, recover pending power restoration before pending settings restoration. Do not silently resume ordinary commands while unresolved temporary settings remain.
+
+Initial stage settling delays are 10/30/30 seconds, matching the existing installation procedure; physical validation and mode-specific behavior remain required. No runtime wiring or production changes in this commit.
