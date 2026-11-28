@@ -1,0 +1,7 @@
+{
+  "config": {
+    "abort": {
+      "development_only": "This development version is not ready for installation."
+    }
+  }
+}
