@@ -10,9 +10,12 @@ class HealthGuard:
     """
 
     def __init__(self, manager, *, loss_after=120.0, recovery_reads=2,
-                 max_sample_gap=30.0):
+                 max_sample_gap=30.0, configured_mask=63):
         if loss_after <= 0 or recovery_reads < 2 or max_sample_gap <= 0:
             raise ValueError("Invalid health settings")
+        if not 1 <= configured_mask <= 63:
+            raise ValueError("Invalid configured zone mask")
+        self.configured_mask = configured_mask
         self.manager = manager
         self.loss_after = loss_after
         self.recovery_reads = recovery_reads
@@ -31,7 +34,7 @@ class HealthGuard:
             self.loss_since = None
             self.good_reads = 0
         self.last_sample = now
-        healthy = presence is not None and bool(present_zones(presence))
+        healthy = presence is not None and bool(present_zones(presence & self.configured_mask))
         if healthy:
             self.loss_since = None
             self.good_reads += 1

@@ -1,0 +1,103 @@
+"""Single periodic polling owner; no Home Assistant dependencies."""
+import asyncio
+from dataclasses import dataclass
+
+from .health import HealthGuard
+from .registers import (
+    SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET, ZONE_CURRENT,
+    ZONE_MIN, ZONE_MAX, presence_mask, present_zones, zone_address,
+)
+
+
+@dataclass(frozen=True)
+class Sample:
+    value: int | None
+    timestamp: float
+
+
+class Poller:
+    """Interleave health probes with individual bounded register reads."""
+
+    def __init__(self, manager, zones, *, health_interval=15,
+                 fast_interval=30, limits_interval=900, read_timeout=4):
+        self.manager = manager
+        self.zones = tuple(sorted(set(zones)))
+        self.mask = presence_mask(self.zones)
+        if not self.mask or min(health_interval, fast_interval, limits_interval, read_timeout) <= 0:
+            raise ValueError("Invalid polling configuration")
+        self.health_interval = health_interval
+        self.fast_interval = fast_interval
+        self.limits_interval = limits_interval
+        self.read_timeout = read_timeout
+        self.health = HealthGuard(manager, configured_mask=self.mask,
+                                  max_sample_gap=2 * health_interval)
+        self.samples = {}
+        self.due = {}
+        self.next_health = 0
+        self.present = ()
+        self.lock = asyncio.Lock()
+
+    async def _read(self, address, *, probe=False):
+        result = await self.manager.execute(address, timeout=self.read_timeout,
+                                            health_probe=probe, max_attempts=1)
+        now = asyncio.get_running_loop().time()
+        value = result.value if result.status == "confirmed" else None
+        self.samples[address] = Sample(value, now)
+        return result, now
+
+    def _invalidate_zone(self, zone):
+        for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX):
+            address = zone_address(zone, offset)
+            self.samples.pop(address, None)
+            self.due.pop(address, None)
+
+    async def step(self):
+        """Perform at most one read; caller publishes a snapshot after each step."""
+        async with self.lock:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            if "manual" in self.manager.suspension_reasons:
+                self.samples.clear()
+                self.due.clear()
+                self.present = ()
+                self.next_health = 0
+                return
+            if now >= self.next_health:
+                result, now = await self._read(ZONE_PRESENCE, probe=True)
+                self.next_health = now + self.health_interval
+                if result.status not in ("confirmed", "expired"):
+                    self.samples.clear()
+                    self.present = ()
+                    return
+                word = result.value if result.status == "confirmed" else None
+                self.health.observe(now, word)
+                self.present = tuple(z for z in present_zones(word or 0) if z in self.zones)
+                for zone in self.zones:
+                    if zone not in self.present:
+                        self._invalidate_zone(zone)
+                if word is None or self.manager.suspended:
+                    self.samples.pop(SYSTEM_MODE, None)
+                if self.manager.suspended:
+                    for zone in self.zones:
+                        self._invalidate_zone(zone)
+                return
+            if self.manager.suspended or self.samples.get(ZONE_PRESENCE, Sample(None, 0)).value is None:
+                return
+            plan = [(SYSTEM_MODE, self.fast_interval)]
+            for zone in self.present:
+                plan.extend((zone_address(zone, offset), interval)
+                            for offset, interval in (
+                                (ZONE_STATE, self.fast_interval),
+                                (ZONE_TARGET, self.fast_interval),
+                                (ZONE_CURRENT, self.fast_interval),
+                                (ZONE_MIN, self.limits_interval),
+                                (ZONE_MAX, self.limits_interval)))
+            due = [(self.due.get(address, 0), address, interval)
+                   for address, interval in plan if self.due.get(address, 0) <= now]
+            if due:
+                _, address, interval = min(due)
+                _, finished = await self._read(address)
+                self.due[address] = finished + interval
+
+    def snapshot(self):
+        return dict(self.samples)

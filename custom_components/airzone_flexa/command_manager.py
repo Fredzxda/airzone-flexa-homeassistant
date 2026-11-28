@@ -56,7 +56,7 @@ class CommandManager:
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False) -> Result:
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None) -> Result:
         kind = "probe" if health_probe else "read" if value is None else "write"
 
         def finish(status, observed, attempts):
@@ -69,6 +69,8 @@ class CommandManager:
             raise ValueError("Invalid value")
         if timeout <= 0 or not 0 <= presence_mask <= 65535:
             raise ValueError("Invalid timeout or presence mask")
+        if max_attempts is not None and max_attempts < 1:
+            raise ValueError("Invalid attempt limit")
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
         if self.suspended and not health_probe:
@@ -124,6 +126,8 @@ class CommandManager:
                 except TransportError:
                     pass
                 except TimeoutError:
+                    break
+                if max_attempts is not None and attempts >= max_attempts:
                     break
                 try:
                     await asyncio.wait_for(obsolete.wait(), min(self.retry_delay, max(0, deadline-loop.time())))
