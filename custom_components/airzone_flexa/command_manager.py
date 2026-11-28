@@ -32,20 +32,25 @@ class CommandManager:
         self.lock = asyncio.Lock()
         self.pending = 0
         self.generation = 0
-        self.suspended = False
+        self.suspension_reasons = set()
         self.active_writes = {}
 
-    def suspend(self):
+    @property
+    def suspended(self):
+        return bool(self.suspension_reasons)
+
+    def suspend(self, *, reason="manual"):
         """Invalidate outstanding requests; caller must drain before reset."""
-        self.suspended = True
-        self.generation += 1
+        if reason not in self.suspension_reasons:
+            self.suspension_reasons.add(reason)
+            self.generation += 1
 
     async def drain(self):
         async with self.lock:
             pass
 
-    def resume(self):
-        self.suspended = False
+    def resume(self, *, reason="manual"):
+        self.suspension_reasons.discard(reason)
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
@@ -58,7 +63,9 @@ class CommandManager:
             raise ValueError("Invalid timeout or presence mask")
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
-        if self.pending >= self.capacity:
+        if self.suspended and not health_probe:
+            return Result("suspended", None, 0)
+        if self.pending >= self.capacity and not health_probe:
             return Result("queue_full", None, 0)
         self.pending += 1
         token = object()
