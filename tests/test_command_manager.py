@@ -77,3 +77,32 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         transport.fail.clear()
         self.assertEqual((await pending).status, "suspended")
         self.assertEqual(transport.writes, [])
+
+    async def test_latest_setpoint_wins(self):
+        transport = FakeTransport()
+        transport.fail.add(515)
+        manager = CommandManager(transport, retry_delay=.01)
+        old = asyncio.create_task(manager.execute(515, value=220, timeout=1))
+        await asyncio.sleep(.005)
+        new = asyncio.create_task(manager.execute(515, value=240, timeout=1))
+        self.assertEqual((await old).status, "superseded")
+        transport.fail.clear()
+        self.assertEqual((await new).status, "confirmed")
+        self.assertEqual(transport.writes, [(515, 240)])
+
+    async def test_six_zone_restoration(self):
+        transport = FakeTransport()
+        transport.words[9] = 63
+        addresses = [256 * zone + 3 for zone in range(1, 7)]
+        transport.words.update({address: 300 for address in addresses})
+        transport.fail.add(addresses[5])
+        manager = CommandManager(transport, retry_delay=.01)
+        tasks = [asyncio.create_task(manager.execute(address, value=220,
+                 presence_mask=1 << index, timeout=1))
+                 for index, address in enumerate(addresses)]
+        results = await asyncio.gather(*tasks[:5])
+        self.assertTrue(all(result.status == "confirmed" for result in results))
+        self.assertFalse(tasks[5].done())
+        transport.fail.clear()
+        self.assertEqual((await tasks[5]).status, "confirmed")
+        self.assertTrue(all(transport.words[address] == 220 for address in addresses))
