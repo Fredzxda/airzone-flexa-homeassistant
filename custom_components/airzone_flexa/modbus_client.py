@@ -1,0 +1,54 @@
+"""Paced single-register transport using pymodbus 3.10+ API."""
+import asyncio
+
+from pymodbus.client import AsyncModbusTcpClient
+from pymodbus.exceptions import ModbusException
+
+from .command_manager import TransportError
+
+
+class ModbusTransport:
+    """Owned exclusively by the command manager."""
+
+    def __init__(self, host: str, *, port=502, device_id=1,
+                 timeout=3.0, gap=0.2):
+        self.client = AsyncModbusTcpClient(host, port=port, timeout=timeout,
+                                           retries=0)
+        self.device_id = device_id
+        self.timeout = timeout
+        self.gap = gap
+        self.next_request = 0.0
+
+    async def _request(self, method, address, **kwargs):
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(max(0, self.next_request - loop.time()))
+        try:
+            async with asyncio.timeout(self.timeout):
+                if not self.client.connected and not await self.client.connect():
+                    raise TransportError("Connection failed")
+                response = await method(address, device_id=self.device_id, **kwargs)
+                if response is None or response.isError():
+                    raise TransportError("Modbus error response")
+                return response
+        except asyncio.CancelledError:
+            self.client.close()
+            raise
+        except (ModbusException, OSError, TimeoutError, TransportError) as exc:
+            self.client.close()
+            raise TransportError(str(exc)) from exc
+        finally:
+            self.next_request = loop.time() + self.gap
+
+    async def read(self, address: int) -> int:
+        response = await self._request(self.client.read_holding_registers,
+                                       address, count=1)
+        if len(response.registers) != 1:
+            self.client.close()
+            raise TransportError("Invalid register count")
+        return response.registers[0]
+
+    async def write(self, address: int, value: int) -> None:
+        await self._request(self.client.write_register, address, value=value)
+
+    def close(self):
+        self.client.close()
