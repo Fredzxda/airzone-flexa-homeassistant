@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .registers import masked_value
+from .statistics import Statistics, MeteredTransport
 
 
 class TransportError(Exception):
@@ -26,7 +27,8 @@ class CommandManager:
     """Bound concurrent callers; release the bus between retries."""
 
     def __init__(self, transport: Transport, *, capacity=32, retry_delay=5.0):
-        self.transport = transport
+        self.statistics = Statistics()
+        self.transport = MeteredTransport(transport, self.statistics)
         self.capacity = capacity
         self.retry_delay = retry_delay
         self.lock = asyncio.Lock()
@@ -55,6 +57,12 @@ class CommandManager:
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
                       presence_mask: int = 0, health_probe: bool = False) -> Result:
+        kind = "probe" if health_probe else "read" if value is None else "write"
+
+        def finish(status, observed, attempts):
+            self.statistics.command(kind, status, attempts)
+            return Result(status, observed, attempts)
+
         if not 0 <= address <= 65535 or not 0 < mask <= 65535:
             raise ValueError("Invalid address or mask")
         if value is not None and not 0 <= value <= 65535:
@@ -64,9 +72,9 @@ class CommandManager:
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
         if self.suspended and not health_probe:
-            return Result("suspended", None, 0)
+            return finish("suspended", None, 0)
         if self.pending >= self.capacity and not health_probe:
-            return Result("queue_full", None, 0)
+            return finish("queue_full", None, 0)
         self.pending += 1
         token = object()
         obsolete = asyncio.Event()
@@ -83,36 +91,36 @@ class CommandManager:
         try:
             while loop.time() < deadline:
                 if obsolete.is_set():
-                    return Result("superseded", observed, attempts)
+                    return finish("superseded", observed, attempts)
                 if generation != self.generation or (self.suspended and not health_probe):
-                    return Result("suspended", observed, attempts)
+                    return finish("suspended", observed, attempts)
                 try:
                     async with asyncio.timeout_at(deadline):
                         async with self.lock:
                             if generation != self.generation or (self.suspended and not health_probe):
-                                return Result("suspended", observed, attempts)
+                                return finish("suspended", observed, attempts)
                             if obsolete.is_set():
-                                return Result("superseded", observed, attempts)
+                                return finish("superseded", observed, attempts)
                             attempts += 1
                             if presence_mask and (await self.transport.read(9) & presence_mask) != presence_mask:
                                 raise TransportError("Zone absent")
                             observed = await self.transport.read(address)
                             if obsolete.is_set():
-                                return Result("superseded", observed, attempts)
+                                return finish("superseded", observed, attempts)
                             if generation != self.generation:
-                                return Result("suspended", observed, attempts)
+                                return finish("suspended", observed, attempts)
                             if value is None or observed & mask == value & mask:
-                                return Result("confirmed", observed, attempts)
+                                return finish("confirmed", observed, attempts)
                             if generation != self.generation:
-                                return Result("suspended", observed, attempts)
+                                return finish("suspended", observed, attempts)
                             await self.transport.write(address, masked_value(observed, value, mask))
                             observed = await self.transport.read(address)
                             if obsolete.is_set():
-                                return Result("superseded", observed, attempts)
+                                return finish("superseded", observed, attempts)
                             if generation != self.generation:
-                                return Result("suspended", observed, attempts)
+                                return finish("suspended", observed, attempts)
                             if observed & mask == value & mask:
-                                return Result("confirmed", observed, attempts)
+                                return finish("confirmed", observed, attempts)
                 except TransportError:
                     pass
                 except TimeoutError:
@@ -122,8 +130,8 @@ class CommandManager:
                 except TimeoutError:
                     pass
                 if obsolete.is_set():
-                    return Result("superseded", observed, attempts)
-            return Result("expired", observed, attempts)
+                    return finish("superseded", observed, attempts)
+            return finish("expired", observed, attempts)
         finally:
             self.active_writes.pop(token, None)
             self.pending -= 1
