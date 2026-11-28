@@ -1,11 +1,12 @@
 """Bounded in-memory statistics for logical transport operations and commands."""
 from collections import Counter
-from time import monotonic
+from time import monotonic, time
 
 
 class Statistics:
     def __init__(self):
         self.started = monotonic()
+        self.since = time()
         self.operations = Counter()
         self.commands = Counter()
         self.errors_by_address = Counter()
@@ -40,6 +41,62 @@ class Statistics:
             "mean_success_seconds": self.latency_sum / self.successes if self.successes else None,
             "max_success_seconds": self.latency_max if self.successes else None,
         }
+
+    def export(self):
+        """JSON-compatible cumulative counters, not derived averages."""
+        return {
+            "since": self.since,
+            "operations": [[k, s, n] for (k, s), n in self.operations.items()],
+            "commands": [[k, s, n] for (k, s), n in self.commands.items()],
+            "errors_by_address": dict(self.errors_by_address),
+            "latency_sum": self.latency_sum,
+            "latency_max": self.latency_max,
+            "successes": self.successes,
+        }
+
+    @classmethod
+    def restore(cls, data):
+        result = cls()
+        result.since = data["since"]
+        result.operations.update({(k, s): n for k, s, n in data["operations"]})
+        result.commands.update({(k, s): n for k, s, n in data["commands"]})
+        result.errors_by_address.update({int(k): n for k, n in data["errors_by_address"].items()})
+        result.latency_sum = data["latency_sum"]
+        result.latency_max = data["latency_max"]
+        result.successes = data["successes"]
+        return result
+
+
+class PersistentStatistics:
+    """Two scopes; existing snapshot API continues to return session metrics."""
+    def __init__(self):
+        self.session = Statistics()
+        self.cumulative = Statistics()
+        self.revision = 0
+
+    def operation(self, *args):
+        self.session.operation(*args)
+        self.cumulative.operation(*args)
+        self.revision += 1
+
+    def command(self, *args):
+        self.session.command(*args)
+        self.cumulative.command(*args)
+        self.revision += 1
+
+    def snapshot(self):
+        return self.session.snapshot()
+
+    def cumulative_snapshot(self):
+        result = self.cumulative.snapshot()
+        result.pop("uptime_seconds")
+        result["since"] = self.cumulative.since
+        return result
+
+    def reset(self):
+        self.session = Statistics()
+        self.cumulative = Statistics()
+        self.revision += 1
 
 
 class MeteredTransport:

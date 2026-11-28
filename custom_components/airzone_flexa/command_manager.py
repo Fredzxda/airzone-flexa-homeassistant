@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .registers import masked_value
-from .statistics import Statistics, MeteredTransport
+from .statistics import PersistentStatistics, MeteredTransport
 
 
 class TransportError(Exception):
@@ -27,7 +27,7 @@ class CommandManager:
     """Bound concurrent callers; release the bus between retries."""
 
     def __init__(self, transport: Transport, *, capacity=32, retry_delay=5.0):
-        self.statistics = Statistics()
+        self.statistics = PersistentStatistics()
         self.transport = MeteredTransport(transport, self.statistics)
         self.capacity = capacity
         self.retry_delay = retry_delay
