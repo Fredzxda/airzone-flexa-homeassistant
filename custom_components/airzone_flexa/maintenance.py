@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import asdict, dataclass
 
 from .restoration import plan, restoration_writes, ZoneSettings
+from .registers import ZONE_STATE, ZONE_TARGET
 
 
 @dataclass(frozen=True)
@@ -49,19 +50,34 @@ class MaintenanceExecutor:
     async def _compensate(self, owner, settings):
         # Restore targets before state, even when some targets fail.
         writes = restoration_writes(settings)
-        targets = tuple(w for w in writes if w.offset != 0)
-        states = tuple(w for w in writes if w.offset == 0)
-        return await self._batch(owner, targets) + await self._batch(owner, states)
+        targets = tuple(w for w in writes if w.offset == ZONE_TARGET)
+        states = tuple(w for w in writes if w.offset == ZONE_STATE)
+        failures = await self._batch(owner, targets) + await self._batch(owner, states)
+        if failures:
+            return failures
+        for write in writes:
+            result = await self.manager.execute(
+                write.address, presence_mask=write.presence, timeout=self.timeout,
+                max_attempts=1, owner=owner)
+            observed = None if result.value is None else result.value & write.mask
+            if result.status != "confirmed" or observed != write.value & write.mask:
+                failures.append(Failure(write.address, write.value & write.mask,
+                                        observed, "verification_failed"))
+        return failures
 
-    async def run(self, settings, *, retry_only=False):
+    async def run(self, settings, *, retry_only=False, owner=None, prepared=False):
         """Caller supplies verified settings; no power operation is performed here."""
         settings = tuple(settings)
         stages = plan(settings)
-        owner = self.manager.begin_maintenance()
+        owns = owner is None
+        if owns:
+            owner = self.manager.begin_maintenance()
+        elif owner is not self.manager.maintenance_owner:
+            raise RuntimeError("Invalid maintenance owner")
         resolved = False
         try:
             await self.manager.drain()
-            if retry_only:
+            if retry_only or prepared:
                 saved = await self.journal.load()
                 if saved is None or tuple(ZoneSettings(**z) for z in saved) != settings:
                     raise RuntimeError("Retry must match persisted snapshot")
@@ -84,4 +100,5 @@ class MaintenanceExecutor:
                     resolved = True
             return stage_failures, failures
         finally:
-            self.manager.end_maintenance(owner, resolved=resolved)
+            if owns:
+                self.manager.end_maintenance(owner, resolved=resolved)

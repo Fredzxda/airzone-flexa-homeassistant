@@ -48,10 +48,13 @@ class PowerController:
                 continue
         raise PowerError("Power restoration not confirmed")
 
-    async def restart(self):
+    async def restart(self, *, owner=None):
         if self.lock.locked():
             raise PowerError("Power operation already running")
         async with self.lock:
+            active = self.manager.maintenance_owner
+            if (active is not None or owner is not None or "maintenance" in self.manager.suspension_reasons) and (owner is None or owner is not active):
+                raise PowerError("Exclusive maintenance required")
             if "manual" in self.manager.suspension_reasons:
                 raise PowerError("Maintenance already active")
             async with asyncio.timeout(self.confirmation_timeout):
