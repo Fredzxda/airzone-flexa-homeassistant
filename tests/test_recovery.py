@@ -61,3 +61,25 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await recovery.run([ZoneSettings(1, 180, 300, 220, 0)], approved_mode=4)
         self.assertIsNotNone(journal.data)
         self.assertTrue(manager.suspended)
+
+    async def test_ventilation_allowed(self):
+        bus = Bus()
+        bus.words[0] = 3
+        manager = CommandManager(bus)
+        journal = Journal()
+        sleep = lambda _: asyncio.sleep(0)
+        executor = MaintenanceExecutor(manager, journal, sleep=sleep)
+        recovery = RecoveryCoordinator(manager, Power(manager, journal), executor,
+                                       [1], sleep=sleep)
+        self.assertEqual(await recovery.run([ZoneSettings(1, 180, 300, 220, 0)],
+                                            approved_mode=3), ([], []))
+
+    async def test_off_mode_refused_before_power_cycle(self):
+        manager = CommandManager(Bus())
+        journal = Journal()
+        executor = MaintenanceExecutor(manager, journal)
+        recovery = RecoveryCoordinator(manager, Power(manager, journal), executor, [1])
+        with self.assertRaises(RecoveryError):
+            await recovery.run([ZoneSettings(1, 180, 300, 220, 0)], approved_mode=0)
+        self.assertIsNone(journal.data)
+        self.assertFalse(manager.suspended)

@@ -60,7 +60,7 @@ class RecoveryCoordinator:
         plan(settings)
         if tuple(z.zone for z in settings) != self.zones:
             raise RecoveryError("Incomplete configured-zone snapshot")
-        if approved_mode not in (1, 4):
+        if approved_mode not in (1, 3, 4):
             raise RecoveryError("Unvalidated operating mode")
         owner = self.manager.begin_maintenance()
         resolved = False
