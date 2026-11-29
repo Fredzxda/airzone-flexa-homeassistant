@@ -56,7 +56,7 @@ class Poller:
         async with self.lock:
             loop = asyncio.get_running_loop()
             now = loop.time()
-            if "manual" in self.manager.suspension_reasons:
+            if self.manager.suspension_reasons & {"manual", "maintenance"}:
                 self.samples.clear()
                 self.due.clear()
                 self.present = ()

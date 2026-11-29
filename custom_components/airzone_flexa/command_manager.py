@@ -36,6 +36,7 @@ class CommandManager:
         self.generation = 0
         self.suspension_reasons = set()
         self.active_writes = {}
+        self.maintenance_owner = None
 
     @property
     def suspended(self):
@@ -54,9 +55,23 @@ class CommandManager:
     def resume(self, *, reason="manual"):
         self.suspension_reasons.discard(reason)
 
+    def begin_maintenance(self):
+        if self.maintenance_owner is not None or "manual" in self.suspension_reasons:
+            raise RuntimeError("Maintenance already active")
+        self.maintenance_owner = object()
+        self.suspend(reason="maintenance")
+        return self.maintenance_owner
+
+    def end_maintenance(self, owner, *, resolved):
+        if owner is not self.maintenance_owner or owner is None:
+            raise RuntimeError("Invalid maintenance owner")
+        self.maintenance_owner = None
+        if resolved:
+            self.resume(reason="maintenance")
+
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None) -> Result:
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None) -> Result:
         kind = "probe" if health_probe else "read" if value is None else "write"
 
         def finish(status, observed, attempts):
@@ -73,9 +88,14 @@ class CommandManager:
             raise ValueError("Invalid attempt limit")
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
-        if self.suspended and not health_probe:
+        authorized = owner is not None and owner is self.maintenance_owner
+        def blocked():
+            if owner is not None:
+                return owner is not self.maintenance_owner or bool(self.suspension_reasons - {"maintenance", "health"})
+            return bool(self.suspension_reasons - ({"health"} if health_probe else set()))
+        if blocked():
             return finish("suspended", None, 0)
-        if self.pending >= self.capacity and not health_probe:
+        if self.pending >= self.capacity and not health_probe and not authorized:
             return finish("queue_full", None, 0)
         self.pending += 1
         token = object()
@@ -94,12 +114,12 @@ class CommandManager:
             while loop.time() < deadline:
                 if obsolete.is_set():
                     return finish("superseded", observed, attempts)
-                if generation != self.generation or (self.suspended and not health_probe):
+                if generation != self.generation or blocked():
                     return finish("suspended", observed, attempts)
                 try:
                     async with asyncio.timeout_at(deadline):
                         async with self.lock:
-                            if generation != self.generation or (self.suspended and not health_probe):
+                            if generation != self.generation or blocked():
                                 return finish("suspended", observed, attempts)
                             if obsolete.is_set():
                                 return finish("superseded", observed, attempts)
