@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass
 
 from .health import HealthGuard
+from .presence import PresenceTracker
 from .registers import (
     SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET, ZONE_CURRENT,
     ZONE_MIN, ZONE_MAX, presence_mask, present_zones, zone_address,
@@ -31,6 +32,7 @@ class Poller:
         self.read_timeout = read_timeout
         self.health = HealthGuard(manager, configured_mask=self.mask,
                                   max_sample_gap=2 * health_interval)
+        self.presence = PresenceTracker(self.zones)
         self.samples = {}
         self.due = {}
         self.next_health = 0
@@ -57,6 +59,7 @@ class Poller:
             loop = asyncio.get_running_loop()
             now = loop.time()
             if self.manager.suspension_reasons & {"manual", "maintenance"}:
+                self.presence.observe(None, maintenance=True)
                 self.samples.clear()
                 self.due.clear()
                 self.present = ()
@@ -65,11 +68,19 @@ class Poller:
             if now >= self.next_health:
                 result, now = await self._read(ZONE_PRESENCE, probe=True)
                 self.next_health = now + self.health_interval
+                if self.manager.suspension_reasons & {"manual", "maintenance"}:
+                    self.presence.observe(None, maintenance=True)
+                    self.samples.clear()
+                    self.present = ()
+                    self.next_health = 0
+                    return
                 if result.status not in ("confirmed", "expired"):
+                    self.presence.observe(None)
                     self.samples.clear()
                     self.present = ()
                     return
                 word = result.value if result.status == "confirmed" else None
+                self.presence.observe(word)
                 self.health.observe(now, word)
                 self.present = tuple(z for z in present_zones(word or 0) if z in self.zones)
                 for zone in self.zones:

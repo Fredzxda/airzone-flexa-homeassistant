@@ -57,3 +57,21 @@ class PollerTests(unittest.IsolatedAsyncioTestCase):
         poller = Poller(CommandManager(transport), (2,))
         await poller.step()
         self.assertEqual(poller.health.state, "zones_lost")
+
+    async def test_individual_presence_history(self):
+        transport = Transport()
+        poller = Poller(CommandManager(transport), (1, 6))
+        await poller.step()
+        transport.presence = 1
+        poller.next_health = 0
+        await poller.step()
+        self.assertEqual(poller.presence.missing, (6,))
+        transport.presence = None
+        poller.next_health = 0
+        await poller.step()
+        self.assertEqual(poller.presence.missing, ())
+        transport.presence = 33
+        poller.next_health = 0
+        await poller.step()
+        self.assertEqual(poller.presence.records[6].loss_count, 1)
+        self.assertIsNotNone(poller.presence.records[6].last_return_at)
