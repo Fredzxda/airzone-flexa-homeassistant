@@ -1,0 +1,5 @@
+# Last confirmed settings
+
+Capture ordinary confirmed register reads and writes in the command manager, never maintenance-owner transactions or failed reads. Keep mode, per-zone limits, target and state, with wall-clock timestamps. Current availability remains independent. Reject incomplete, stale or mismatched-zone snapshots. The age threshold is supplied by the caller; policy must account for slower limit polling. This is a per-register last-confirmed cache, not an atomic hardware snapshot. A full fresh snapshot is preferable when communication permits.
+
+Storage adapter supports load and serialized flush. Runtime must load before polling, schedule flushes and flush on shutdown, and persist the selected snapshot in the recovery journal before power cycling. Crash between confirmation and flush can lose the latest value; no claim of immediate durability. Do not start normal capture until pending recovery is resolved. Bind storage to controller identity as well as zones before production. No lifecycle wiring in this commit.

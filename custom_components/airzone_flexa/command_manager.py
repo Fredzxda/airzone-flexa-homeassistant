@@ -26,7 +26,8 @@ class Result:
 class CommandManager:
     """Bound concurrent callers; release the bus between retries."""
 
-    def __init__(self, transport: Transport, *, capacity=32, retry_delay=5.0):
+    def __init__(self, transport: Transport, *, capacity=32, retry_delay=5.0, confirmed_settings=None):
+        self.confirmed_settings = confirmed_settings
         self.statistics = PersistentStatistics()
         self.transport = MeteredTransport(transport, self.statistics)
         self.capacity = capacity
@@ -75,6 +76,9 @@ class CommandManager:
         kind = "probe" if health_probe else "read" if value is None else "write"
 
         def finish(status, observed, attempts):
+            if (status == "confirmed" and owner is None and not self.suspended
+                    and self.confirmed_settings is not None):
+                self.confirmed_settings.record(address, observed)
             self.statistics.command(kind, status, attempts)
             return Result(status, observed, attempts)
 
