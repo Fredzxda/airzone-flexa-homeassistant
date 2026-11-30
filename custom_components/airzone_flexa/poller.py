@@ -20,7 +20,8 @@ class Poller:
     """Interleave health probes with individual bounded register reads."""
 
     def __init__(self, manager, zones, *, health_interval=15,
-                 fast_interval=30, limits_interval=900, read_timeout=4):
+                 fast_interval=30, limits_interval=900, read_timeout=4,
+                 presence_lifecycle=None):
         self.manager = manager
         self.zones = tuple(sorted(set(zones)))
         self.mask = presence_mask(self.zones)
@@ -32,7 +33,11 @@ class Poller:
         self.read_timeout = read_timeout
         self.health = HealthGuard(manager, configured_mask=self.mask,
                                   max_sample_gap=2 * health_interval)
-        self.presence = PresenceTracker(self.zones)
+        self.presence_lifecycle = presence_lifecycle
+        self.presence = (PresenceTracker(self.zones) if presence_lifecycle is None
+                         else presence_lifecycle.tracker)
+        if self.presence.zones != self.zones:
+            raise ValueError("Presence lifecycle zones mismatch")
         self.samples = {}
         self.due = {}
         self.next_health = 0
@@ -71,7 +76,16 @@ class Poller:
         return False
 
     async def step(self):
-        """Perform at most one read; caller publishes a snapshot after each step."""
+        """Perform at most one read and persist important presence changes."""
+        if self.presence_lifecycle is not None and not self.presence_lifecycle.started:
+            raise RuntimeError("Presence lifecycle not started")
+        try:
+            await self._step()
+        finally:
+            if self.presence_lifecycle is not None:
+                await self.presence_lifecycle.after_step()
+
+    async def _step(self):
         async with self.lock:
             loop = asyncio.get_running_loop()
             now = loop.time()

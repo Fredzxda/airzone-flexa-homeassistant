@@ -20,10 +20,12 @@ class PowerController:
     """Never cut power without first persisting the recovery obligation."""
 
     def __init__(self, manager, switch: PowerSwitch, journal: RecoveryJournal,
-                 *, off_seconds=5, confirmation_timeout=15, sleep=asyncio.sleep):
+                 *, off_seconds=5, confirmation_timeout=15, sleep=asyncio.sleep,
+                 presence_lifecycle=None):
         if not 1 <= off_seconds <= 60 or confirmation_timeout <= 0:
             raise ValueError("Invalid power timing")
         self.manager = manager
+        self.presence_lifecycle = presence_lifecycle
         self.switch = switch
         self.journal = journal
         self.off_seconds = off_seconds
@@ -65,6 +67,8 @@ class PowerController:
             restored = False
             try:
                 await self.manager.drain()
+                if self.presence_lifecycle is not None:
+                    await self.presence_lifecycle.before_power()
                 await self.journal.mark_pending(True)
                 pending = True
                 self.status = "cutting_power"
