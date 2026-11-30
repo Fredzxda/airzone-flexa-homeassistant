@@ -1,0 +1,3 @@
+# Tacto loss event history
+
+Keep the latest 100 counted loss incidents per configured zone, with sequential lifetime number, observed loss and return timestamps. An open incident is retained and completed after reload. Lifetime counters are not truncated. Version 1 snapshots migrate without inventing historical events; only a known open loss is reconstructed. The limit is a provisional implementation choice, not a user-configured setting. Existing persistence policy saves loss and return transitions. Unknown communication and maintenance are not new counted loss events. This is bounded incident history, not a complete log of every observation. No HA entities yet. Tests not executed locally.

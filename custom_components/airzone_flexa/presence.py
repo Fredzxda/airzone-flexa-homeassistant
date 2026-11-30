@@ -17,6 +17,16 @@ class ZonePresence:
     open_loss_at: float | None = None
 
 
+HISTORY_LIMIT = 100
+
+
+@dataclass(frozen=True)
+class LossEvent:
+    number: int
+    lost_at: float
+    returned_at: float | None = None
+
+
 class PresenceTracker:
     def __init__(self, zones, *, clock=time.time):
         self.zones = tuple(sorted(set(zones)))
@@ -25,6 +35,7 @@ class PresenceTracker:
         self.clock = clock
         self.records = {z: ZonePresence() for z in self.zones}
         self.maintenance = False
+        self.events = {z: () for z in self.zones}
 
     def observe(self, word, *, maintenance=False):
         if maintenance:
@@ -45,9 +56,13 @@ class PresenceTracker:
             if not found and old.last_confirmed is True and not self.maintenance:
                 changes.update(loss_count=old.loss_count + 1,
                                last_loss_at=now, open_loss_at=now)
+                self.events[z] = (*self.events[z], LossEvent(old.loss_count + 1, now))[-HISTORY_LIMIT:]
             if found and old.last_confirmed is False:
                 changes["last_return_at"] = now
                 if old.open_loss_at is not None:
+                    events = self.events[z]
+                    if events and events[-1].number == old.loss_count and events[-1].returned_at is None:
+                        self.events[z] = (*events[:-1], replace(events[-1], returned_at=now))
                     changes.update(last_loss_duration=max(0, now-old.open_loss_at),
                                    open_loss_at=None)
             self.records[z] = replace(old, **changes)
