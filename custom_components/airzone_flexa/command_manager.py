@@ -38,6 +38,7 @@ class CommandManager:
         self.suspension_reasons = set()
         self.active_writes = {}
         self.maintenance_owner = None
+        self.maintenance_epoch = 0
 
     @property
     def suspended(self):
@@ -48,6 +49,8 @@ class CommandManager:
         if reason not in self.suspension_reasons:
             self.suspension_reasons.add(reason)
             self.generation += 1
+            if reason in {"manual", "maintenance"}:
+                self.maintenance_epoch += 1
 
     async def drain(self):
         async with self.lock:

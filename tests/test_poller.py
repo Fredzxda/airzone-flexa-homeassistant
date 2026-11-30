@@ -75,3 +75,33 @@ class PollerTests(unittest.IsolatedAsyncioTestCase):
         await poller.step()
         self.assertEqual(poller.presence.records[6].loss_count, 1)
         self.assertIsNotNone(poller.presence.records[6].last_return_at)
+
+    async def test_maintenance_between_steps(self):
+        transport = Transport()
+        manager = CommandManager(transport)
+        poller = Poller(manager, (1, 6))
+        await poller.step()
+        owner = manager.begin_maintenance()
+        manager.end_maintenance(owner, resolved=True)
+        transport.presence = 1
+        await poller.step()
+        self.assertEqual(poller.presence.missing, (6,))
+        self.assertEqual(poller.presence.records[6].loss_count, 0)
+        self.assertEqual(transport.reads, [9, 9])
+
+    async def test_existing_loss_survives_maintenance(self):
+        transport = Transport()
+        manager = CommandManager(transport)
+        poller = Poller(manager, (1, 6))
+        await poller.step()
+        transport.presence = 1
+        poller.next_health = 0
+        await poller.step()
+        owner = manager.begin_maintenance()
+        await poller.step()
+        self.assertEqual(poller.presence.records[6].loss_count, 1)
+        manager.end_maintenance(owner, resolved=True)
+        transport.presence = 33
+        await poller.step()
+        self.assertEqual(poller.presence.records[6].loss_count, 1)
+        self.assertIsNotNone(poller.presence.records[6].last_loss_duration)
