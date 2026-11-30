@@ -44,10 +44,12 @@ class Poller:
         self.present = ()
         self.lock = asyncio.Lock()
         self.maintenance_epoch = manager.maintenance_epoch
+        self.diagnostic_mode = False
 
     async def _read(self, address, *, probe=False):
         result = await self.manager.execute(address, timeout=self.read_timeout,
-                                            health_probe=probe, max_attempts=1)
+                                            health_probe=probe, max_attempts=1,
+                                            diagnostic=self.diagnostic_mode)
         now = asyncio.get_running_loop().time()
         value = result.value if result.status == "confirmed" else None
         self.samples[address] = Sample(value, now)
@@ -61,7 +63,7 @@ class Poller:
 
     def _sync_maintenance(self):
         epoch = self.manager.maintenance_epoch
-        active = bool(self.manager.suspension_reasons & {"manual", "maintenance"})
+        active = bool(self.manager.suspension_reasons & {"manual", "maintenance"}) and not self.manager.diagnostic_reads_allowed
         if active or epoch != self.maintenance_epoch:
             self.maintenance_epoch = epoch
             self.presence.observe(None, maintenance=True)
@@ -90,12 +92,27 @@ class Poller:
             loop = asyncio.get_running_loop()
             now = loop.time()
             self._sync_maintenance()
-            if self.manager.suspension_reasons & {"manual", "maintenance"}:
+            diagnostic = self.manager.diagnostic_reads_allowed
+            if diagnostic != self.diagnostic_mode:
+                self.diagnostic_mode = diagnostic
+                self.samples.clear()
+                self.due.clear()
+                self.present = ()
+                self.next_health = 0
+            if self.manager.suspension_reasons - {"health"} and not diagnostic:
+                self.samples.clear()
+                self.present = ()
+                self.next_health = 0
+                if not self.manager.suspension_reasons & {"manual", "maintenance"}:
+                    self.presence.observe(None)
                 return
             if now >= self.next_health:
                 result, now = await self._read(ZONE_PRESENCE, probe=True)
                 self.next_health = now + self.health_interval
-                if self._sync_maintenance():
+                if self._sync_maintenance() or diagnostic != self.manager.diagnostic_reads_allowed:
+                    self.samples.clear()
+                    self.present = ()
+                    self.next_health = 0
                     return
                 if result.status not in ("confirmed", "expired"):
                     self.presence.observe(None)
@@ -104,18 +121,19 @@ class Poller:
                     return
                 word = result.value if result.status == "confirmed" else None
                 self.presence.observe(word)
-                self.health.observe(now, word)
+                if not diagnostic:
+                    self.health.observe(now, word)
                 self.present = tuple(z for z in present_zones(word or 0) if z in self.zones)
                 for zone in self.zones:
                     if zone not in self.present:
                         self._invalidate_zone(zone)
-                if word is None or self.manager.suspended:
+                if word is None or (self.manager.suspended and not diagnostic):
                     self.samples.pop(SYSTEM_MODE, None)
-                if self.manager.suspended:
+                if self.manager.suspended and not diagnostic:
                     for zone in self.zones:
                         self._invalidate_zone(zone)
                 return
-            if self.manager.suspended or self.samples.get(ZONE_PRESENCE, Sample(None, 0)).value is None:
+            if (self.manager.suspended and not diagnostic) or self.samples.get(ZONE_PRESENCE, Sample(None, 0)).value is None:
                 return
             plan = [(SYSTEM_MODE, self.fast_interval)]
             for zone in self.present:
@@ -131,7 +149,11 @@ class Poller:
             if due:
                 _, address, interval = min(due)
                 _, finished = await self._read(address)
-                if not self._sync_maintenance():
+                if self._sync_maintenance() or diagnostic != self.manager.diagnostic_reads_allowed:
+                    self.samples.clear()
+                    self.present = ()
+                    self.next_health = 0
+                else:
                     self.due[address] = finished + interval
 
     def snapshot(self):

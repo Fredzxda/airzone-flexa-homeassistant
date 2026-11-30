@@ -39,13 +39,33 @@ class CommandManager:
         self.active_writes = {}
         self.maintenance_owner = None
         self.maintenance_epoch = 0
+        self._diagnostics_enabled = False
 
     @property
     def suspended(self):
         return bool(self.suspension_reasons)
 
+    @property
+    def diagnostic_reads_allowed(self):
+        return (self._diagnostics_enabled and self.maintenance_owner is None
+                and bool(self.suspension_reasons & {"intervention", "maintenance"})
+                and not self.suspension_reasons - {"intervention", "maintenance", "health"})
+
+    def enable_diagnostic_reads(self, *, power_confirmed=False):
+        """Trusted runtime must verify power and controller identity first."""
+        if power_confirmed is not True or self.maintenance_owner is not None or not self.suspension_reasons & {"intervention", "maintenance"} or self.suspension_reasons - {"intervention", "maintenance", "health"}:
+            raise RuntimeError("Diagnostic reads not safe")
+        self._diagnostics_enabled = True
+
+    def disable_diagnostic_reads(self):
+        if self._diagnostics_enabled:
+            self._diagnostics_enabled = False
+            self.generation += 1
+
     def suspend(self, *, reason="manual"):
         """Invalidate outstanding requests; caller must drain before reset."""
+        if reason != "health":
+            self.disable_diagnostic_reads()
         if reason not in self.suspension_reasons:
             self.suspension_reasons.add(reason)
             self.generation += 1
@@ -58,6 +78,8 @@ class CommandManager:
 
     def resume(self, *, reason="manual"):
         self.suspension_reasons.discard(reason)
+        if not self.suspension_reasons & {"intervention", "maintenance"}:
+            self.disable_diagnostic_reads()
 
     def begin_maintenance(self):
         if self.maintenance_owner is not None or "manual" in self.suspension_reasons:
@@ -75,7 +97,7 @@ class CommandManager:
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None) -> Result:
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False) -> Result:
         kind = "probe" if health_probe else "read" if value is None else "write"
 
         def finish(status, observed, attempts):
@@ -93,10 +115,14 @@ class CommandManager:
             raise ValueError("Invalid timeout or presence mask")
         if max_attempts is not None and max_attempts < 1:
             raise ValueError("Invalid attempt limit")
+        if diagnostic and (value is not None or owner is not None):
+            raise ValueError("Diagnostics must be read only and unowned")
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
         authorized = owner is not None and owner is self.maintenance_owner
         def blocked():
+            if diagnostic:
+                return not self.diagnostic_reads_allowed
             if owner is not None:
                 return owner is not self.maintenance_owner or bool(self.suspension_reasons - {"maintenance", "health"})
             return bool(self.suspension_reasons - ({"health"} if health_probe else set()))
