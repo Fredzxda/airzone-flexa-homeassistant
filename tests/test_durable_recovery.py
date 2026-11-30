@@ -2,6 +2,7 @@ import unittest
 from custom_components.airzone_flexa.command_manager import CommandManager
 from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
 from custom_components.airzone_flexa.durable_recovery import DurableRecovery
+from custom_components.airzone_flexa.recovery import RecoveryError
 from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint
 from custom_components.airzone_flexa.restoration import ZoneSettings
 
@@ -79,7 +80,7 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
     async def test_changed_mode_blocks(self):
         recovery = self.setup_recovery("minimum")
         self.bus.words[0] = 0
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RecoveryError, "Operating mode changed"):
             await recovery.resume()
         self.assertEqual(self.store.current.stage, "minimum")
         self.assertTrue(self.manager.suspended)
