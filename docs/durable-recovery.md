@@ -1,0 +1,5 @@
+# Durable recovery coordinator
+
+New full recovery path persists initial checkpoint, checks live mode before a new cut, reconciles pending power on restart, waits for all zones and validates power, presence, mode and limits before every register stage. Resume never repeats a cut once power_started is recorded. If no marker remains and power is on, the cut may not actually have occurred; register continuation is allowed but physical restart is not claimed. Existing legacy restoration journal is refused rather than silently mixed with checkpoints.
+
+Runtime must call resume before ordinary polling, with a fresh manager and validated storage identities. The old coordinator and startup path remain for legacy tests; no HA lifecycle wiring yet. Power journal validation, manual repair, automatic recovery eligibility, cancellation and actual storage tests remain outstanding. Live mode must be readable before a new cut, even if cached mode is available; this conservative restriction may require later refinement for confirmed Tacto loss. No hardware test performed.
