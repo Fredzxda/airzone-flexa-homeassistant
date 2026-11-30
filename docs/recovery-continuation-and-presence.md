@@ -1,0 +1,12 @@
+# Recovery continuation and Tacto visibility — user requirements
+
+## Interrupted full damper reinitialization
+Persist a versioned recovery stage and original immutable snapshot before any side effect. On HA restart, restore pending power first, then verify configured controller/switch identity, presence of all expected zones, current mode (1, 3, 4 only), saved limits and snapshot integrity. Resume the interrupted full reinitialization when conditions permit, not merely compensation. Do not repeat a completed power cycle. Reissue idempotent register operations with fresh readback; restart the full settling delay for an interrupted temporary stage. Never assume a persisted stage proves physical damper movement. If conditions fail, defer or enter intervention; preserve the original snapshot and allow explicit safe compensation. Do not resume temporary stages after restoration has begun. Distinguish a plain restoration retry from a full reinitialization. Test interruption before and after each stage, including power and journal writes.
+
+## Tacto presence and transient loss
+Expose per-configured-zone presence binary sensors, expected/present counts, missing-zone names and global presence status. Use confirmed register 9 bitmap; a failed read means unknown communication, not confirmed Tacto absence. Retain last confirmed presence separately, with timestamp. Track per-zone confirmed present-to-absent transitions, last loss, last return, duration and cumulative incident count, persist across reload/restart. Initial unknown-to-absent observation is not a proven transition; mark it as initial absence. Avoid counting repeated absent samples or communication failures as new losses. Planned maintenance loss must be distinguishable from unexpected loss. Show short confirmed losses in history and diagnostics even if recovered before notification threshold; no claim to detect losses between polls. Existing 15-second presence polling is provisional; assess bus load before reducing it. Notification policy remains deduplicated and separate from event recording.
+
+## Confirmed settings persistence
+User approved immediate flush after confirmed changes to target/mode/state, periodic flush every five minutes for ordinary reads, mandatory durable recovery snapshot before recovery, and flush on normal shutdown. Use per-field freshness appropriate to polling cadence. Do not overwrite original snapshot with temporary settings.
+
+This document records requirements and proposed implementation details; runtime, UI and tests remain to be implemented.
