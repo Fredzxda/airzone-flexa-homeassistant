@@ -1,0 +1,67 @@
+import unittest
+from custom_components.airzone_flexa.command_manager import CommandManager
+from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
+from custom_components.airzone_flexa.checkpoint_executor import CheckpointExecutor
+from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint, STAGES
+from custom_components.airzone_flexa.restoration import ZoneSettings
+
+
+class Bus:
+    def __init__(self):
+        self.words = {9: 1, 256: 4, 259: 220}
+    async def read(self, address):
+        return self.words[address]
+    async def write(self, address, value):
+        self.words[address] = value
+
+
+class Store:
+    def __init__(self, checkpoint):
+        self.current = checkpoint
+    async def load(self):
+        return self.current
+    async def save(self, checkpoint, *, expected):
+        assert self.current == expected
+        self.current = checkpoint
+
+
+class ResumeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_each_register_stage(self):
+        for stage in STAGES[2:]:
+            with self.subTest(stage=stage):
+                checkpoint = RecoveryCheckpoint("c", "s", 4,
+                    (ZoneSettings(1, 180, 300, 220, 4),), stage)
+                bus = Bus()
+                manager = CommandManager(bus)
+                store = Store(checkpoint)
+                delays = []
+                async def sleep(seconds):
+                    delays.append(seconds)
+                async def validate(checkpoint, owner):
+                    pass
+                executor = MaintenanceExecutor(manager, None, sleep=sleep)
+                owner = manager.begin_maintenance()
+                self.assertEqual(await CheckpointExecutor(executor, store, validate).run(
+                    checkpoint, owner=owner), [])
+                self.assertIsNone(store.current)
+                self.assertEqual(bus.words[259], 220)
+                expected = {"power_restored": [10, 30, 30], "enable": [10, 30, 30],
+                            "minimum": [30, 30], "maximum": [30]}
+                self.assertEqual(delays, expected.get(stage, []))
+
+    async def test_interrupted_delay_retains_stage(self):
+        checkpoint = RecoveryCheckpoint("c", "s", 4,
+            (ZoneSettings(1, 180, 300, 220, 4),), "minimum")
+        bus = Bus()
+        manager = CommandManager(bus)
+        store = Store(checkpoint)
+        async def sleep(seconds):
+            raise InterruptedError()
+        async def validate(checkpoint, owner):
+            pass
+        owner = manager.begin_maintenance()
+        executor = MaintenanceExecutor(manager, None, sleep=sleep)
+        with self.assertRaises(InterruptedError):
+            await CheckpointExecutor(executor, store, validate).run(checkpoint, owner=owner)
+        self.assertEqual(store.current, checkpoint)
+        self.assertEqual(bus.words[259], 180)
