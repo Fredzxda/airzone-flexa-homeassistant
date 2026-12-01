@@ -38,6 +38,7 @@ class CommandManager:
         self.suspension_reasons = set()
         self.active_writes = {}
         self.maintenance_owner = None
+        self.repair_owner = None
         self.maintenance_epoch = 0
         self._diagnostics_enabled = False
 
@@ -88,10 +89,19 @@ class CommandManager:
         self.suspend(reason="maintenance")
         return self.maintenance_owner
 
+    def begin_repair(self):
+        if self.suspension_reasons - {"intervention", "maintenance", "health"}:
+            raise RuntimeError("Repair not safe under current suspension")
+        owner = self.begin_maintenance()
+        self.repair_owner = owner
+        return owner
+
     def end_maintenance(self, owner, *, resolved):
         if owner is not self.maintenance_owner or owner is None:
             raise RuntimeError("Invalid maintenance owner")
         self.maintenance_owner = None
+        self.repair_owner = None
+        self.generation += 1
         if resolved:
             self.resume(reason="maintenance")
 
@@ -124,7 +134,10 @@ class CommandManager:
             if diagnostic:
                 return not self.diagnostic_reads_allowed
             if owner is not None:
-                return owner is not self.maintenance_owner or bool(self.suspension_reasons - {"maintenance", "health"})
+                allowed = {"maintenance", "health"}
+                if owner is self.repair_owner:
+                    allowed.add("intervention")
+                return owner is not self.maintenance_owner or bool(self.suspension_reasons - allowed)
             return bool(self.suspension_reasons - ({"health"} if health_probe else set()))
         if blocked():
             return finish("suspended", None, 0)

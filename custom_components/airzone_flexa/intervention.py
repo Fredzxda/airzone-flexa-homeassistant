@@ -1,4 +1,5 @@
 """Explicit resolution of a blocked recovery, independent of UI."""
+import asyncio
 from dataclasses import dataclass
 from .restoration import ZoneSettings, plan
 
@@ -14,17 +15,39 @@ class InterventionResolver:
     def __init__(self, manager, backend):
         self.manager = manager
         self.backend = backend
+        self.lock = asyncio.Lock()
 
     async def resolve(self, incident_id, action, *, confirmed=False, settings=None):
         if not confirmed:
             raise ValueError("Explicit confirmation required")
-        owner = self.manager.begin_maintenance()
+        if self.lock.locked():
+            raise RuntimeError("Repair already active")
+        async with self.lock:
+            return await self._resolve(incident_id, action, settings)
+
+    async def _resolve(self, incident_id, action, settings):
+        incident = await self.backend.current_incident()
+        if incident is None or incident.incident_id != incident_id:
+            raise ValueError("Stale intervention")
+        allowed = {"switch_changed": ("use_new_switch", "power_restored_manually"),
+                   "invalid_settings": ("retry", "correct", "abandon")}
+        if action not in allowed.get(incident.reason, ()):
+            raise ValueError("Invalid repair action")
+        if action == "correct":
+            settings = tuple(settings or ())
+            plan(settings)
+        elif settings is not None:
+            raise ValueError("Unexpected replacement settings")
+        previously_blocked = "maintenance" in self.manager.suspension_reasons
+        owner = self.manager.begin_repair()
         resolved = False
+        touched = False
         try:
             await self.manager.drain()
-            incident = await self.backend.current_incident()
-            if incident is None or incident.incident_id != incident_id:
+            current = await self.backend.current_incident()
+            if current != incident:
                 raise ValueError("Stale intervention")
+            touched = True
             if incident.reason == "switch_changed":
                 if action not in ("use_new_switch", "power_restored_manually"):
                     raise ValueError("Invalid power resolution")
@@ -50,7 +73,7 @@ class InterventionResolver:
                 self.manager.resume(reason="intervention")
             return resolved
         finally:
-            self.manager.end_maintenance(owner, resolved=resolved)
+            self.manager.end_maintenance(owner, resolved=resolved or not touched and not previously_blocked)
 
 
 def operating_state(manager, *, critical=False, degraded=False):
