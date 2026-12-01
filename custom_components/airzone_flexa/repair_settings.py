@@ -42,9 +42,12 @@ class SettingsRepair:
     async def _validate(self, owner, settings, mode):
         await self._guard(owner, mode)
         for z in settings:
-            for offset, expected in ((ZONE_MIN, z.minimum), (ZONE_MAX, z.maximum)):
-                if await self._read(owner, zone_address(z.zone, offset), presence_mask((z.zone,))) != expected:
-                    raise RepairError("Zone limits changed")
+            await self._validate_limits(owner, z)
+
+    async def _validate_limits(self, owner, z):
+        for offset, expected in ((ZONE_MIN, z.minimum), (ZONE_MAX, z.maximum)):
+            if await self._read(owner, zone_address(z.zone, offset), presence_mask((z.zone,))) != expected:
+                raise RepairError("Zone limits changed")
 
     async def restore(self, settings, *, owner, mode):
         settings = tuple(settings)
@@ -55,14 +58,17 @@ class SettingsRepair:
             raise ValueError("Incomplete configured-zone settings")
         await self._validate(owner, settings, mode)
         writes = restoration_writes(settings)
+        by_zone = {z.zone: z for z in settings}
         for write in writes:
-            await self._validate(owner, settings, mode)
+            await self._guard(owner, mode)
+            if write.offset == ZONE_TARGET:
+                await self._validate_limits(owner, by_zone[write.zone])
             result = await self.manager.execute(write.address, value=write.value,
                 mask=write.mask, presence_mask=write.presence, owner=owner,
                 timeout=self.timeout, max_attempts=1)
             if result.status != "confirmed":
                 raise RepairError(f"Restoration failed at {write.address}")
-        await self._validate(owner, settings, mode)
+        await self._guard(owner, mode)
         for write in writes:
             if await self._read(owner, write.address, write.presence) & write.mask != write.value & write.mask:
                 raise RepairError(f"Verification failed at {write.address}")

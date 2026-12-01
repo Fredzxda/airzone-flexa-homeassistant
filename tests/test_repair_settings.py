@@ -64,3 +64,49 @@ class RepairSettingsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.repair.restore((), owner=self.owner, mode=4)
         self.assertEqual(self.bus.writes, [])
+
+    async def test_four_zone_transaction_budget(self):
+        class CountingBus(Bus):
+            def __init__(self):
+                super().__init__()
+                self.reads = 0
+                self.words[9] = 15
+                for zone in range(1, 5):
+                    self.words.update({zone*256:6, zone*256+1:180,
+                                       zone*256+2:300, zone*256+3:300})
+            async def read(self, address):
+                self.reads += 1
+                return await super().read(address)
+        bus = CountingBus()
+        manager = CommandManager(bus)
+        manager.suspend(reason="intervention")
+        owner = manager.begin_repair()
+        async def verify():
+            return True
+        repair = SettingsRepair(manager, (1,2,3,4), verify)
+        settings = tuple(ZoneSettings(z,180,300,220,1) for z in range(1,5))
+        await repair.restore(settings, owner=owner, mode=4)
+        self.assertEqual(len(bus.writes), 8)
+        self.assertEqual(bus.reads + len(bus.writes), 118)
+        bus.reads = 0
+        bus.writes.clear()
+        await repair.restore(settings, owner=owner, mode=4)
+        self.assertEqual(bus.writes, [])
+        self.assertEqual(bus.reads, 102)
+
+    async def test_limit_change_during_repair_stops_next_target(self):
+        bus = self.bus
+        bus.words.update({9:3, 512:6, 513:180, 514:300, 515:300})
+        original_write = bus.write
+        async def change_limit(address, value):
+            await original_write(address, value)
+            if address == 259:
+                bus.words[513] = 190
+        bus.write = change_limit
+        async def verify():
+            return True
+        repair = SettingsRepair(self.manager, (1,2), verify)
+        settings = self.settings + (ZoneSettings(2,180,300,220,1),)
+        with self.assertRaises(RepairError):
+            await repair.restore(settings, owner=self.owner, mode=4)
+        self.assertEqual(bus.writes, [(259,220)])
