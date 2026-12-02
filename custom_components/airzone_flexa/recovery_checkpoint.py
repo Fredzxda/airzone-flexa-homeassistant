@@ -1,5 +1,6 @@
 """Validated immutable recovery checkpoint; no hardware side effects."""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, replace, field
+from uuid import uuid4, UUID
 from .restoration import ZoneSettings, plan
 
 STAGES = ("prepared", "power_started", "power_restored", "enable",
@@ -13,8 +14,11 @@ class RecoveryCheckpoint:
     mode: int
     settings: tuple[ZoneSettings, ...]
     stage: str = "prepared"
+    recovery_id: str = field(default_factory=lambda: uuid4().hex)
 
     def __post_init__(self):
+        if not isinstance(self.recovery_id, str) or UUID(self.recovery_id).hex != self.recovery_id:
+            raise ValueError("Invalid recovery identity")
         if not isinstance(self.controller_id, str) or not self.controller_id.strip():
             raise ValueError("Missing controller identity")
         if self.switch_id is not None and (not isinstance(self.switch_id, str) or not self.switch_id.strip()):
@@ -38,7 +42,8 @@ class RecoveryCheckpoint:
     def export(self):
         return {"version": 1, "controller_id": self.controller_id,
                 "switch_id": self.switch_id, "mode": self.mode,
-                "settings": [asdict(z) for z in self.settings], "stage": self.stage}
+                "settings": [asdict(z) for z in self.settings], "stage": self.stage,
+                "recovery_id": self.recovery_id}
 
     @classmethod
     def restore(cls, data, *, controller_id, switch_id, zones):
@@ -49,4 +54,4 @@ class RecoveryCheckpoint:
         settings = tuple(ZoneSettings(**z) for z in data["settings"])
         if tuple(sorted(z.zone for z in settings)) != tuple(sorted(zones)):
             raise ValueError("Recovery zone mismatch")
-        return cls(controller_id, switch_id, data["mode"], settings, data["stage"])
+        return cls(controller_id, switch_id, data["mode"], settings, data["stage"], data["recovery_id"])

@@ -1,3 +1,5 @@
 # Optional power control
 
 No switch is required for ordinary operation. Without a configured switch, automatic electrical restart is unavailable. The manual recovery pathway persists a complete approved snapshot before requesting manual intervention. Explicit confirmation and verified Modbus presence, mode and limits are required before register stages. Modbus availability is not proof of electrical switch state. A pending electrical obligation is never silently discarded. After confirmation is persisted, register recovery can resume without requesting another cut. Runtime must supply trusted fresh settings, serialize operations, bind confirmation to a unique active incident and provide UI/notifications; these are not yet wired.
+
+Each checkpoint now carries a persisted random UUID. Confirmation compares the complete active checkpoint, including that UUID. Old development checkpoints without a UUID fail closed and require explicit recovery handling; they are not silently replaced. UI must bind the confirmation to the active UUID.

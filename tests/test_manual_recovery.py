@@ -76,3 +76,14 @@ class ManualRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.recovery.registers.run.reset_mock()
         await self.recovery.resume()
         self.recovery.registers.run.assert_awaited_once_with(self.saved, owner=self.owner)
+
+    async def test_old_confirmation_rejected_for_identical_new_recovery(self):
+        old = await self.recovery.prepare_manual(self.settings, approved_mode=4)
+        self.saved = None
+        new = await self.recovery.prepare_manual(self.settings, approved_mode=4)
+        self.assertNotEqual(old.recovery_id, new.recovery_id)
+        with self.assertRaises(RecoveryError):
+            await self.recovery.confirm_manual(checkpoint=old, confirmed=True)
+        self.recovery.registers.run.assert_not_awaited()
+        self.assertEqual(self.saved, new)
+        self.assertEqual(await self.recovery.confirm_manual(checkpoint=new, confirmed=True), [])
