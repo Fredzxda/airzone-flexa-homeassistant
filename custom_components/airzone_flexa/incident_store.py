@@ -135,6 +135,24 @@ class IncidentStore:
             archives[incident.incident_id] = checkpoint
             await self.storage.async_save(data)
 
+    async def archive_legacy(self, incident, legacy):
+        """Preserve exact original legacy before retirement."""
+        if legacy is None:
+            raise ValueError("Missing legacy evidence")
+        legacy = clone(legacy)
+        async with self.lock:
+            data = await self._load()
+            record = self._require(data, incident)
+            if incident.reason != "invalid_settings" or record not in data["archives"]:
+                raise ValueError("Archived settings incident required")
+            archives = data.setdefault("legacy_evidence", {})
+            if incident.incident_id in archives:
+                if archives[incident.incident_id] != legacy:
+                    raise RuntimeError("Checkpoint evidence changed")
+                return
+            archives[incident.incident_id] = legacy
+            await self.storage.async_save(data)
+
     async def clear(self, incident, *, verified=False):
         if verified is not True:
             raise ValueError("Verified resolution required")
