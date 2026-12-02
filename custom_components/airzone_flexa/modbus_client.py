@@ -1,4 +1,4 @@
-"""Paced single-register transport using pymodbus 3.10+ API."""
+"""Paced register transport using pymodbus 3.10+ API."""
 import asyncio
 
 from pymodbus.client import AsyncModbusTcpClient
@@ -42,21 +42,21 @@ class ModbusTransport:
     async def read(self, address: int) -> int:
         response = await self._request(self.client.read_holding_registers,
                                        address, count=1)
-        if len(response.registers) != 1:
-            self.client.close()
-            raise TransportError("Invalid register count")
-        return response.registers[0]
+        return self._words(response, 1)[0]
 
     async def read_burst(self, address: int, count: int) -> tuple[int, ...]:
-        if not 2 <= count <= 125 or not 0 <= address <= 65536 - count:
+        if type(count) is not int or type(address) is not int or not 2 <= count <= 125 or not 0 <= address <= 65536 - count:
             raise ValueError("Invalid burst range")
         response = await self._request(self.client.read_holding_registers,
                                        address, count=count)
-        words = tuple(response.registers)
-        if len(words) != count or any(type(w) is not int or not 0 <= w <= 65535 for w in words):
+        return self._words(response, count)
+
+    def _words(self, response, count):
+        registers = getattr(response, "registers", None)
+        if not isinstance(registers, (list, tuple)) or len(registers) != count or any(type(w) is not int or not 0 <= w <= 65535 for w in registers):
             self.client.close()
-            raise TransportError("Invalid burst response")
-        return words
+            raise TransportError("Invalid register response")
+        return tuple(registers)
 
     async def write(self, address: int, value: int) -> None:
         await self._request(self.client.write_register, address, value=value)
