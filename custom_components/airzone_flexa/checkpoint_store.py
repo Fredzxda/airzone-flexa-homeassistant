@@ -37,3 +37,15 @@ class CheckpointStore:
                     raise ValueError("Checkpoint snapshot changed")
             await self.store.async_save({"checkpoint": None if checkpoint is None
                                          else checkpoint.export()})
+
+    async def cancel_manual(self, *, expected):
+        """Caller has verified live settings; CAS prevents clearing another recovery."""
+        async with self.lock:
+            data = await self.store.async_load()
+            current = None if data is None or data == {"checkpoint": None} else (
+                RecoveryCheckpoint.restore(data["checkpoint"], **self.identity))
+            if current is None or current != expected:
+                raise RuntimeError("Checkpoint changed")
+            if current.switch_id is not None or current.stage != "prepared":
+                raise ValueError("Only unstarted manual recovery may be cancelled")
+            await self.store.async_save({"checkpoint": None})

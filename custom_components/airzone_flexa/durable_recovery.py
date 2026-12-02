@@ -2,6 +2,7 @@
 from .recovery import RecoveryCoordinator, RecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
+from .restoration import restoration_writes
 from .registers import SYSTEM_MODE, MODE_MASK, ZONE_PRESENCE, ZONE_MIN, ZONE_MAX, zone_address, presence_mask
 
 
@@ -66,6 +67,33 @@ class DurableRecovery(RecoveryCoordinator):
         if self.power is not None or confirmed is not True:
             raise RecoveryError("Explicit manual power restoration confirmation required")
         return await self._operate(checkpoint, fresh=False, manual_confirmed=True)
+
+    async def cancel_manual(self, *, checkpoint, confirmed=False):
+        """Cancel only before register stages, without writing any register."""
+        if self.power is not None or confirmed is not True:
+            raise RecoveryError("Explicit manual cancellation required")
+        owner = self.manager.begin_maintenance()
+        resolved = False
+        try:
+            await self.manager.drain()
+            current = await self.store.load()
+            if current is None or current != checkpoint or current.stage != "prepared":
+                raise RecoveryError("Stale or already started manual recovery")
+            if await self.executor.journal.load() is not None or await self.power_journal.pending():
+                raise RecoveryError("Existing recovery obligation")
+            await self.validate(current, owner)
+            for write in restoration_writes(current.settings):
+                observed = await self._read(owner, write.address, write.presence)
+                if observed & write.mask != write.value & write.mask:
+                    raise RecoveryError("Live settings differ; restoration required")
+            await self.validate(current, owner)
+            if await self.executor.journal.load() is not None or await self.power_journal.pending():
+                raise RecoveryError("Existing recovery obligation")
+            await self.store.cancel_manual(expected=current)
+            resolved = True
+            return True
+        finally:
+            self.manager.end_maintenance(owner, resolved=resolved)
 
     async def resume(self):
         return await self._operate(None, fresh=False)
