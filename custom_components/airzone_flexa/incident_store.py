@@ -3,6 +3,8 @@ import asyncio
 import json
 import uuid
 from .intervention import Intervention
+from .restoration import ZoneSettings, plan
+from dataclasses import asdict
 
 
 def clone(value):
@@ -21,7 +23,7 @@ class IncidentStore:
         data = await self.storage.async_load()
         if data is None:
             return dict(version=1, controller_id=self.controller_id,
-                        active=None, archives=[])
+                        active=None, archives=[], repairs={})
         if (type(data["version"]) is not int or data["version"] != 1
                 or data["controller_id"] != self.controller_id):
             raise ValueError("Incident storage identity or version mismatch")
@@ -32,6 +34,16 @@ class IncidentStore:
                     or record["reason"] not in ("switch_changed", "invalid_settings")
                     or not isinstance(record["evidence"], dict)):
                 raise ValueError("Invalid incident record")
+        repairs = data.setdefault("repairs", {})
+        if not isinstance(repairs, dict):
+            raise ValueError("Invalid repair records")
+        ids = {record["incident_id"] for record in data["archives"]}
+        if data["active"] is not None:
+            ids.add(data["active"]["incident_id"])
+        for incident_id, repair in repairs.items():
+            if incident_id not in ids:
+                raise ValueError("Orphan repair record")
+            self._decode_repair(repair)
         return clone(data)
 
     async def current_incident(self):
@@ -66,6 +78,44 @@ class IncidentStore:
             if not any(item["incident_id"] == incident.incident_id for item in data["archives"]):
                 data["archives"].append(clone(record))
                 await self.storage.async_save(data)
+
+    @staticmethod
+    def _decode_repair(record):
+        if type(record["mode"]) is not int or record["mode"] not in (1, 3, 4):
+            raise ValueError("Invalid repair mode")
+        if not isinstance(record["settings"], list):
+            raise ValueError("Invalid repair settings")
+        settings = []
+        for raw in record["settings"]:
+            if not isinstance(raw, dict) or set(raw) != {"zone", "minimum", "maximum", "target", "state"} or any(type(v) is not int for v in raw.values()):
+                raise ValueError("Invalid repair settings")
+            settings.append(ZoneSettings(**raw))
+        plan(settings)
+        return record["mode"], tuple(settings)
+
+    async def prepare_settings(self, incident, settings, *, mode, zones):
+        """Persist approved replacement before any register write."""
+        settings = tuple(settings)
+        if any(not isinstance(z, ZoneSettings) for z in settings):
+            raise ValueError("Invalid repair settings")
+        record = dict(mode=mode, settings=[asdict(z) for z in sorted(settings, key=lambda z: z.zone)])
+        _, decoded = self._decode_repair(record)
+        if tuple(z.zone for z in decoded) != tuple(sorted(set(zones))):
+            raise ValueError("Incomplete configured-zone settings")
+        async with self.lock:
+            data = await self._load()
+            active = self._require(data, incident)
+            if incident.reason != "invalid_settings" or active not in data["archives"]:
+                raise ValueError("Archived settings incident required")
+            data["repairs"][incident.incident_id] = record
+            await self.storage.async_save(data)
+
+    async def prepared_settings(self, incident):
+        async with self.lock:
+            data = await self._load()
+            self._require(data, incident)
+            record = data["repairs"].get(incident.incident_id)
+            return None if record is None else self._decode_repair(record)
 
     async def clear(self, incident, *, verified=False):
         if verified is not True:
