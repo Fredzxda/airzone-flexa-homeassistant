@@ -56,6 +56,8 @@ class RecoveryCoordinator:
 
     async def run(self, settings, *, approved_mode):
         """Use caller-verified pre-cycle snapshot; mode approval is mandatory."""
+        if self.power is None:
+            raise RecoveryError("Automatic power cycling is not configured")
         settings = tuple(sorted(settings, key=lambda z: z.zone))
         plan(settings)
         if tuple(z.zone for z in settings) != self.zones:

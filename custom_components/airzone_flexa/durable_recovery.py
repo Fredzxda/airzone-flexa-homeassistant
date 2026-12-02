@@ -9,6 +9,8 @@ class DurableRecovery(RecoveryCoordinator):
     def __init__(self, manager, power, executor, zones, store, power_journal,
                  *, controller_id, switch_id, **kwargs):
         super().__init__(manager, power, executor, zones, **kwargs)
+        if (power is None) != (switch_id is None):
+            raise ValueError("Power controller and switch identity must agree")
         self.store = store
         self.power_journal = power_journal
         self.controller_id = controller_id
@@ -16,7 +18,7 @@ class DurableRecovery(RecoveryCoordinator):
         self.registers = CheckpointExecutor(executor, store, self.validate)
 
     async def validate(self, checkpoint, owner):
-        if await self.power_journal.pending() or await self.power.switch.state() != "on":
+        if await self.power_journal.pending() or (self.power is not None and await self.power.switch.state() != "on"):
             raise RecoveryError("Power not confirmed")
         if await self._read(owner, ZONE_PRESENCE) & self.mask != self.mask:
             raise RecoveryError("Missing zones")
@@ -34,16 +36,41 @@ class DurableRecovery(RecoveryCoordinator):
         return next_checkpoint
 
     async def run(self, settings, *, approved_mode):
+        if self.power is None:
+            raise RecoveryError("Automatic power cycling is not configured")
         checkpoint = RecoveryCheckpoint(self.controller_id, self.switch_id,
             approved_mode, tuple(sorted(settings, key=lambda z: z.zone)))
         if tuple(z.zone for z in checkpoint.settings) != self.zones:
             raise RecoveryError("Incomplete configured-zone snapshot")
         return await self._operate(checkpoint, fresh=True)
 
+    async def prepare_manual(self, settings, *, approved_mode):
+        """Persist settings before asking the user to cycle power manually."""
+        if self.power is not None:
+            raise RecoveryError("Manual pathway requires no configured switch")
+        checkpoint = RecoveryCheckpoint(self.controller_id, None, approved_mode,
+            tuple(sorted(settings, key=lambda z: z.zone)))
+        if tuple(z.zone for z in checkpoint.settings) != self.zones:
+            raise RecoveryError("Incomplete configured-zone snapshot")
+        owner = self.manager.begin_maintenance()
+        try:
+            await self.manager.drain()
+            if await self.store.load() is not None or await self.power_journal.pending() or await self.executor.journal.load() is not None:
+                raise RecoveryError("Existing recovery obligation")
+            await self.store.save(checkpoint, expected=None)
+            return checkpoint
+        finally:
+            self.manager.end_maintenance(owner, resolved=False)
+
+    async def confirm_manual(self, *, checkpoint, confirmed=False):
+        if self.power is not None or confirmed is not True:
+            raise RecoveryError("Explicit manual power restoration confirmation required")
+        return await self._operate(checkpoint, fresh=False, manual_confirmed=True)
+
     async def resume(self):
         return await self._operate(None, fresh=False)
 
-    async def _operate(self, checkpoint, *, fresh):
+    async def _operate(self, checkpoint, *, fresh, manual_confirmed=False):
         owner = self.manager.begin_maintenance()
         resolved = False
         try:
@@ -57,13 +84,28 @@ class DurableRecovery(RecoveryCoordinator):
                     raise RecoveryError("Existing recovery obligation")
                 await self.store.save(checkpoint, expected=None)
             else:
+                if manual_confirmed and (saved is None or checkpoint != saved):
+                    raise RecoveryError("Stale manual confirmation")
                 checkpoint = saved
                 if checkpoint is None:
                     if pending:
                         raise RecoveryError("Unassociated power obligation")
                     resolved = True
                     return []
-            if checkpoint.stage == "prepared":
+            if self.power is None:
+                if pending:
+                    raise RecoveryError("Pending electrical obligation requires intervention")
+                if checkpoint.stage in ("prepared", "power_started"):
+                    if not manual_confirmed:
+                        raise RecoveryError("Awaiting manual power restoration confirmation")
+                    await self._wait(owner)
+                    await self.validate(checkpoint, owner)
+                    if checkpoint.stage == "prepared":
+                        checkpoint = await self._advance(checkpoint, "power_started")
+                    checkpoint = await self._advance(checkpoint, "power_restored")
+                elif manual_confirmed:
+                    raise RecoveryError("Manual restoration already confirmed")
+            elif checkpoint.stage == "prepared":
                 if pending or await self.power.switch.state() != "on":
                     raise RecoveryError("Unexpected power state")
                 # Require live mode confirmation before initiating a new cut.

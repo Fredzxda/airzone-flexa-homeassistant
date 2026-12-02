@@ -9,7 +9,7 @@ STAGES = ("prepared", "power_started", "power_restored", "enable",
 @dataclass(frozen=True)
 class RecoveryCheckpoint:
     controller_id: str
-    switch_id: str
+    switch_id: str | None
     mode: int
     settings: tuple[ZoneSettings, ...]
     stage: str = "prepared"
@@ -17,7 +17,7 @@ class RecoveryCheckpoint:
     def __post_init__(self):
         if not isinstance(self.controller_id, str) or not self.controller_id.strip():
             raise ValueError("Missing controller identity")
-        if not isinstance(self.switch_id, str) or not self.switch_id.strip():
+        if self.switch_id is not None and (not isinstance(self.switch_id, str) or not self.switch_id.strip()):
             raise ValueError("Missing switch identity")
         if type(self.mode) is not int or self.mode not in (1, 3, 4):
             raise ValueError("Invalid recovery mode")
