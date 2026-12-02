@@ -49,3 +49,22 @@ class CheckpointStore:
             if current.switch_id is not None or current.stage != "prepared":
                 raise ValueError("Only unstarted manual recovery may be cancelled")
             await self.store.async_save({"checkpoint": None})
+
+    async def retire_repaired(self, *, expected, verified=False):
+        """Retire an exact archived checkpoint after independent live verification."""
+        if verified is not True or expected is None:
+            raise ValueError("Verified checkpoint required")
+        async with self.lock:
+            data = await self.store.async_load()
+            if data is None or data == {"checkpoint": None}:
+                raise RuntimeError("Checkpoint changed")
+            if data["checkpoint"] != expected:
+                raise RuntimeError("Checkpoint changed")
+            await self.store.async_save({"checkpoint": None})
+
+    async def raw_checkpoint(self):
+        """Read even invalid snapshots for explicit archival, never for replay."""
+        from copy import deepcopy
+        async with self.lock:
+            data = await self.store.async_load()
+            return None if data is None else deepcopy(data["checkpoint"])

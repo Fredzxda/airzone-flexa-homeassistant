@@ -117,6 +117,24 @@ class IncidentStore:
             record = data["repairs"].get(incident.incident_id)
             return None if record is None else self._decode_repair(record)
 
+    async def archive_checkpoint(self, incident, checkpoint):
+        """Preserve exact original checkpoint before retirement."""
+        if checkpoint is None:
+            raise ValueError("Missing checkpoint evidence")
+        checkpoint = clone(checkpoint)
+        async with self.lock:
+            data = await self._load()
+            record = self._require(data, incident)
+            if incident.reason != "invalid_settings" or record not in data["archives"]:
+                raise ValueError("Archived settings incident required")
+            archives = data.setdefault("checkpoint_evidence", {})
+            if incident.incident_id in archives:
+                if archives[incident.incident_id] != checkpoint:
+                    raise RuntimeError("Checkpoint evidence changed")
+                return
+            archives[incident.incident_id] = checkpoint
+            await self.storage.async_save(data)
+
     async def clear(self, incident, *, verified=False):
         if verified is not True:
             raise ValueError("Verified resolution required")
