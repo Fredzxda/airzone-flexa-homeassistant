@@ -1,0 +1,5 @@
+# Recovery reconciliation
+
+The read-only inventory classifies outstanding electrical, checkpoint, legacy and incident obligations under exclusive maintenance. It never clears storage or writes registers. Electrical obligations take priority over settings, active incidents take priority over ordinary checkpoint replay, and simultaneous legacy and checkpoint records require explicit reconciliation. Unreadable or mismatched storage fails closed, not as empty. A manual checkpoint awaiting confirmation must not start register stages automatically.
+
+The inventory is a prerequisite, not a recovery executor. If any store cannot be read, inspection raises even if a pending electrical marker was read successfully; runtime must separately handle safe electrical restoration before attempting settings inventory. Journal mutation must be serialized by the runtime. Verified retirement of conflicting or invalid snapshots, incident closure and startup wiring remain pending.
