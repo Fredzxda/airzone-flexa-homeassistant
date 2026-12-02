@@ -1,0 +1,5 @@
+# Settings incident closure
+
+The closure adapter requires exclusive repair ownership and durable approved settings. It retires the legacy journal first, then the checkpoint, then independently verifies live settings and inventories remaining obligations. Only the matching active incident may remain at the final inventory. Clear the incident last; propagate failures and leave suspension management to the caller. Retrying after a partial retirement uses the idempotent retirement adapters. No register writes or power operations are performed here.
+
+This is not yet a runtime backend. All cross-store mutations must be serialized by the caller, including changes to approved settings and incident creation. Switch-change incidents and startup recovery require separate handling. Tests use mocked adapters; real storage integration and crash-injection testing remain necessary.
