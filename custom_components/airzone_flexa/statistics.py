@@ -122,5 +122,8 @@ class MeteredTransport:
     async def read(self, address):
         return await self._call("read", address)
 
+    async def read_burst(self, address, count):
+        return await self._call("read_burst", address, count)
+
     async def write(self, address, value):
         await self._call("write", address, value)

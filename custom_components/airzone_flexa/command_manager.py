@@ -13,13 +13,14 @@ class TransportError(Exception):
 
 class Transport(Protocol):
     async def read(self, address: int) -> int: ...
+    async def read_burst(self, address: int, count: int) -> tuple[int, ...]: ...
     async def write(self, address: int, value: int) -> None: ...
 
 
 @dataclass(frozen=True)
 class Result:
     status: str
-    value: int | None
+    value: int | tuple[int, ...] | None
     attempts: int
 
 
@@ -107,13 +108,21 @@ class CommandManager:
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False) -> Result:
-        kind = "probe" if health_probe else "read" if value is None else "write"
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1) -> Result:
+        if type(count) is not int or not 1 <= count <= 125 or address + count > 65536:
+            raise ValueError("Invalid read count")
+        if count > 1 and (value is not None or health_probe or owner is not None or presence_mask):
+            raise ValueError("Burst is restricted to ordinary or diagnostic reads")
+        kind = "read_burst" if count > 1 else "probe" if health_probe else "read" if value is None else "write"
 
         def finish(status, observed, attempts):
             if (status == "confirmed" and owner is None and not self.suspended
                     and self.confirmed_settings is not None):
-                self.confirmed_settings.record(address, observed)
+                if count > 1:
+                    for offset, word in enumerate(observed):
+                        self.confirmed_settings.record(address + offset, word)
+                else:
+                    self.confirmed_settings.record(address, observed)
             self.statistics.command(kind, status, attempts)
             return Result(status, observed, attempts)
 
@@ -172,7 +181,13 @@ class CommandManager:
                             attempts += 1
                             if presence_mask and (await self.transport.read(9) & presence_mask) != presence_mask:
                                 raise TransportError("Zone absent")
-                            observed = await self.transport.read(address)
+                            if count > 1:
+                                words = await self.transport.read_burst(address, count)
+                                if len(words) != count or any(type(w) is not int or not 0 <= w <= 65535 for w in words):
+                                    raise TransportError("Invalid burst response")
+                                observed = tuple(words)
+                            else:
+                                observed = await self.transport.read(address)
                             if obsolete.is_set():
                                 return finish("superseded", observed, attempts)
                             if generation != self.generation:

@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass
 
 from .health import HealthGuard
+from .read_mode import READ_UNIT, READ_BURST, READ_MODES
 from .presence import PresenceTracker
 from .registers import (
     SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET, ZONE_CURRENT,
@@ -21,7 +22,10 @@ class Poller:
 
     def __init__(self, manager, zones, *, health_interval=15,
                  fast_interval=30, limits_interval=900, read_timeout=4,
-                 presence_lifecycle=None):
+                 presence_lifecycle=None, read_mode=READ_UNIT):
+        if read_mode not in READ_MODES:
+            raise ValueError("Invalid read mode")
+        self.read_mode = read_mode
         self.manager = manager
         self.zones = tuple(sorted(set(zones)))
         self.mask = presence_mask(self.zones)
@@ -144,11 +148,25 @@ class Poller:
                                 (ZONE_CURRENT, self.fast_interval),
                                 (ZONE_MIN, self.limits_interval),
                                 (ZONE_MAX, self.limits_interval)))
+            if self.read_mode == READ_BURST:
+                plan = [(SYSTEM_MODE, self.fast_interval)]
+                plan.extend((zone_address(zone, ZONE_STATE), self.fast_interval)
+                            for zone in self.present)
             due = [(self.due.get(address, 0), address, interval)
                    for address, interval in plan if self.due.get(address, 0) <= now]
             if due:
                 _, address, interval = min(due)
-                _, finished = await self._read(address)
+                if self.read_mode == READ_BURST and address != SYSTEM_MODE:
+                    result = await self.manager.execute(
+                        address, count=11, timeout=self.read_timeout,
+                        max_attempts=1, diagnostic=diagnostic)
+                    finished = loop.time()
+                    words = result.value if result.status == "confirmed" else None
+                    for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX):
+                        self.samples[address + offset] = Sample(
+                            words[offset] if words is not None else None, finished)
+                else:
+                    _, finished = await self._read(address)
                 if self._sync_maintenance() or diagnostic != self.manager.diagnostic_reads_allowed:
                     self.samples.clear()
                     self.present = ()

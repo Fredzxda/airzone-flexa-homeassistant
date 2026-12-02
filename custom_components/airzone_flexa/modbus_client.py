@@ -47,6 +47,17 @@ class ModbusTransport:
             raise TransportError("Invalid register count")
         return response.registers[0]
 
+    async def read_burst(self, address: int, count: int) -> tuple[int, ...]:
+        if not 2 <= count <= 125 or not 0 <= address <= 65536 - count:
+            raise ValueError("Invalid burst range")
+        response = await self._request(self.client.read_holding_registers,
+                                       address, count=count)
+        words = tuple(response.registers)
+        if len(words) != count or any(type(w) is not int or not 0 <= w <= 65535 for w in words):
+            self.client.close()
+            raise TransportError("Invalid burst response")
+        return words
+
     async def write(self, address: int, value: int) -> None:
         await self._request(self.client.write_register, address, value=value)
 
