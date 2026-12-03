@@ -1,5 +1,6 @@
 """Real recovery components, simulated physical bus and storage boundaries."""
 import asyncio
+import json
 import unittest
 from types import SimpleNamespace
 from tests.fixtures.recovery import Bus, Store
@@ -12,7 +13,7 @@ from custom_components.airzone_flexa.switch_health import SwitchHealth
 from custom_components.airzone_flexa.switch_reconciliation import SwitchReconciliation
 from custom_components.airzone_flexa.power import PowerError
 from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint
-from custom_components.airzone_flexa.restoration import ZoneSettings
+from custom_components.airzone_flexa.restoration import ZoneSettings, plan
 from custom_components.airzone_flexa.recovery import RecoveryError
 
 
@@ -252,3 +253,118 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state", "verify"):
             with self.subTest(stage=stage):
                 await self.interrupted_stage(stage, True)
+
+    async def interrupt_partial_write(self, stage_name, *, before_readback):
+        self.setup_system(stage="power_restored", pending=False, confirms=True)
+        settings = (ZoneSettings(1, 180, 300, 220, 1),
+                    ZoneSettings(2, 190, 290, 235, 4))
+        self.bus.words.update({9: 3, 256: 2, 259: 230,
+                               512: 1, 513: 190, 514: 290, 515: 230})
+        self.checkpoints.current = RecoveryCheckpoint("c", self.journal.switch_id,
+            4, settings, "power_restored")
+        recovery_id = self.checkpoints.current.recovery_id
+        self.recovery.zones = (1, 2)
+        self.recovery.mask = 3
+        stage = next(item for item in plan(settings) if item.name == stage_name)
+        first, second = stage.writes
+        original_write, original_read = self.bus.write, self.bus.read
+        first_applied = False
+        first_confirmed = False
+        interrupted = False
+
+        def in_stage():
+            return self.checkpoints.current.stage == stage_name
+
+        async def write(address, value):
+            nonlocal first_applied, interrupted
+            if in_stage() and address == second.address:
+                self.assertFalse(before_readback)
+                self.assertTrue(first_confirmed)
+                interrupted = True
+                raise asyncio.CancelledError()
+            await original_write(address, value)
+            if in_stage() and address == first.address:
+                first_applied = True
+
+        async def read(address):
+            nonlocal first_confirmed, interrupted
+            if in_stage() and address == first.address and first_applied:
+                if before_readback:
+                    interrupted = True
+                    raise asyncio.CancelledError()
+                first_confirmed = True
+            return await original_read(address)
+
+        self.bus.write = write
+        self.bus.read = read
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(self.startup.run(), 2)
+        self.assertTrue(interrupted)
+        self.assertTrue(first_applied)
+        self.assertEqual(first_confirmed, not before_readback)
+        self.assertTrue(self.manager.suspended)
+        self.assertIsNone(self.manager.maintenance_owner)
+        self.assertEqual(self.manager.pending, 0)
+        self.assertFalse(self.manager.active_writes)
+        self.assertFalse(self.manager.lock.locked())
+        self.assertEqual(self.switch.calls, [])
+        self.assertEqual(self.checkpoints.current.stage, stage_name)
+        self.assertEqual(self.bus.words[first.address] & first.mask,
+                         first.value & first.mask)
+        self.assertNotEqual(self.bus.words[second.address] & second.mask,
+                            second.value & second.mask)
+        blocked = await self.manager.execute(259, value=225, max_attempts=1)
+        self.assertEqual(blocked.status, "suspended")
+
+        # Round-trip the real checkpoint format, not a shared Python object.
+        persisted = json.loads(json.dumps(self.checkpoints.current.export()))
+        words = dict(self.bus.words)
+        marker = dict(self.journal.marker)
+        saved = RecoveryCheckpoint.restore(persisted, controller_id="c",
+            switch_id=self.journal.switch_id, zones=(1, 2))
+        self.assertEqual(saved.recovery_id, recovery_id)
+        self.assertEqual(saved.settings, settings)
+        self.setup_system(stage=saved.stage, pending=False, confirms=True)
+        self.checkpoints.current = saved
+        self.journal.marker = marker
+        self.bus.words = words
+        self.recovery.zones = (1, 2)
+        self.recovery.mask = 3
+        writes = []
+        original_write = self.bus.write
+
+        async def record_write(address, value):
+            writes.append(address)
+            await original_write(address, value)
+
+        self.bus.write = record_write
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        # The already-applied first write is recognized by read-before-write.
+        # The second write is the first actual dispatch after startup.
+        self.assertTrue(writes)
+        self.assertEqual(writes[0], second.address)
+        if stage.settle_seconds:
+            self.assertIn(stage.settle_seconds, self.delays)
+        self.assertEqual(self.switch.calls, [])
+        self.assertIsNone(self.checkpoints.current)
+        self.assertFalse(self.journal.marker["pending"])
+        self.assertFalse(self.manager.suspended)
+        for zone in settings:
+            base = 256 * zone.zone
+            self.assertEqual(self.bus.words[base + 3], zone.target)
+            self.assertEqual(self.bus.words[base] & 5, zone.state & 5)
+            self.assertEqual(self.bus.words[base + 1], zone.minimum)
+            self.assertEqual(self.bus.words[base + 2], zone.maximum)
+        self.assertEqual(self.bus.words[256] & 2, 2)
+        result = await self.manager.execute(259, max_attempts=1)
+        self.assertEqual((result.status, result.value), ("confirmed", 220))
+
+    async def test_interrupt_between_zone_writes(self):
+        for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state"):
+            with self.subTest(stage=stage):
+                await self.interrupt_partial_write(stage, before_readback=False)
+
+    async def test_interrupt_after_write_before_readback(self):
+        for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state"):
+            with self.subTest(stage=stage):
+                await self.interrupt_partial_write(stage, before_readback=True)
