@@ -7,6 +7,10 @@ class PowerError(Exception):
     """Power operation could not be confirmed."""
 
 
+class PreparationCancelled(PowerError):
+    """Authorization refused before dispatching any electrical command."""
+
+
 class PowerSwitch(Protocol):
     async def state(self) -> str: ...
     async def set_power(self, enabled: bool) -> None: ...
@@ -79,10 +83,10 @@ class PowerController:
         token, deadline, revision = reservation
         if self.clock() >= deadline:
             self.authorization_expired += 1
-            raise PowerError("Power authorization expired")
+            raise PreparationCancelled("Power authorization expired")
         if self.switch_health is not None and (
                 self.switch_health.switch_revision != revision or self.switch_health.state != "on"):
-            raise PowerError("Switch changed during power preparation")
+            raise PreparationCancelled("Switch changed during power preparation")
 
     async def restart(self, *, owner=None, reservation=None):
         if self.lock.locked():
@@ -107,7 +111,7 @@ class PowerController:
             self._check_reservation(authorization)
             async with asyncio.timeout(self.confirmation_timeout):
                 if await self.switch.state() != "on":
-                    raise PowerError("Power switch must initially be on")
+                    raise PreparationCancelled("Power switch must initially be on")
             self.manager.suspend(reason="manual")
             pending = False
             restored = False
@@ -118,13 +122,14 @@ class PowerController:
                     await self.presence_lifecycle.before_power()
                 self._check_reservation(authorization)
                 if await self.switch.state() != "on":
-                    raise PowerError("Power switch changed before cut")
+                    raise PreparationCancelled("Power switch changed before cut")
                 pending = True
                 await self.journal.mark_pending(True)
                 self.status = "cutting_power"
+                dispatched = False
                 try:
                     if await self.switch.state() != "on":
-                        raise PowerError("Power switch changed before cut")
+                        raise PreparationCancelled("Power switch changed before cut")
                     self._check_reservation(authorization)
                     duration = self.clock() - (authorization[1] - 30)
                     self.preparation_count += 1
@@ -134,15 +139,20 @@ class PowerController:
                     if self.switch_health is not None:
                         self.switch_health.begin_power_operation(self.clock())
                         supervising = True
+                    dispatched = True
                     await self._set(False)
                     self.status = "power_off"
                     await self.sleep(self.off_seconds)
                 finally:
-                    self.status = "restoring_power"
-                    await self._restore()
+                    if dispatched:
+                        self.status = "restoring_power"
+                        await self._restore()
                     await self.journal.mark_pending(False)
                     restored = True
                 self.status = "power_restored"
+            except PreparationCancelled:
+                self.status = "preparation_cancelled"
+                raise
             except BaseException:
                 self.status = "failed"
                 raise

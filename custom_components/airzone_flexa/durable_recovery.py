@@ -1,5 +1,5 @@
 """Coordinate durable full recovery and startup continuation."""
-from .power import PowerController
+from .power import PowerController, PreparationCancelled
 from .recovery import RecoveryCoordinator, RecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
@@ -144,9 +144,13 @@ class DurableRecovery(RecoveryCoordinator):
                     raise RecoveryError("Manual restoration already confirmed")
             elif checkpoint.stage == "prepared":
                 if pending or await self.power.switch.state() != "on":
+                    if fresh and not pending:
+                        raise PreparationCancelled("Unexpected switch state before cut")
                     raise RecoveryError("Unexpected power state")
                 # Require live mode confirmation before initiating a new cut.
                 if await self._read(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
+                    if fresh:
+                        raise PreparationCancelled("Operating mode changed before cut")
                     raise RecoveryError("Operating mode changed")
                 checkpoint = await self._advance(checkpoint, "power_started")
                 if reservation is not None:
@@ -167,6 +171,18 @@ class DurableRecovery(RecoveryCoordinator):
             failures = await self.registers.run(checkpoint, owner=owner)
             resolved = not failures
             return failures
+        except PreparationCancelled:
+            # Only this invocation knows whether it dispatched an electrical command.
+            # Never infer no dispatch from a checkpoint loaded after restart.
+            if (fresh and reservation is not None
+                    and checkpoint.stage in ("prepared", "power_started")
+                    and "manual" not in self.manager.suspension_reasons
+                    and await self.power_journal.pending() is False
+                    and await self.executor.journal.load() is None
+                    and self.manager.maintenance_owner is owner):
+                await self.store.cancel_unstarted(expected=checkpoint, no_dispatch=True)
+                resolved = True
+            raise
         finally:
             if reservation is not None:
                 self.power.cancel_reservation(reservation)

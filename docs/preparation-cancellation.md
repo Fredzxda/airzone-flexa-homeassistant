@@ -1,0 +1,5 @@
+# Cancellation before electrical dispatch
+
+PreparationCancelled identifies explicit pre-dispatch refusals. If a pending marker has already been saved, clear it without issuing on or off when no command was dispatched. A failed marker clear is not a successful cancellation. Fresh durable recovery may CAS-cancel its exact automatic checkpoint (prepared or power_started) only while holding maintenance ownership, with no pending power or legacy obligation and no manual suspension. The exception remains visible to the caller. Never infer no dispatch from a persisted checkpoint after restart.
+
+This pathway does not change live registers or require switch confirmation to cancel. Unexpected storage errors, ambiguous service dispatch and resumed checkpoints remain conservative. Cross-store serialization is required in runtime. Tests use actual controller, guard, manager and durable coordinator with simulated storage and hardware. Actual HA checkpoint storage tests remain pending.

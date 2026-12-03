@@ -68,3 +68,17 @@ class CheckpointStore:
         async with self.lock:
             data = await self.store.async_load()
             return None if data is None else deepcopy(data["checkpoint"])
+
+    async def cancel_unstarted(self, *, expected, no_dispatch=False):
+        """Only for the live owner that knows no electrical command was dispatched."""
+        if no_dispatch is not True:
+            raise ValueError("Explicit no-dispatch evidence required")
+        async with self.lock:
+            data = await self.store.async_load()
+            current = None if data is None or data == {"checkpoint": None} else (
+                RecoveryCheckpoint.restore(data["checkpoint"], **self.identity))
+            if current is None or current != expected:
+                raise RuntimeError("Checkpoint changed")
+            if current.switch_id is None or current.stage not in ("prepared", "power_started"):
+                raise ValueError("Not an unstarted automatic recovery")
+            await self.store.async_save({"checkpoint": None})

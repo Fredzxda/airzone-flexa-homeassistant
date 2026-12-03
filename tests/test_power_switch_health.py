@@ -127,7 +127,7 @@ class PowerSwitchHealthTests(unittest.IsolatedAsyncioTestCase):
         self.journal.mark_pending = mark
         with self.assertRaises(PowerError):
             await self.power.restart()
-        self.assertNotIn(False, self.switch.calls)
+        self.assertEqual(self.switch.calls, [])
         self.assertFalse(self.journal.pending)
 
     async def test_preparation_statistics(self):

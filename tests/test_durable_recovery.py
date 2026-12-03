@@ -84,3 +84,75 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
             await recovery.resume()
         self.assertEqual(self.store.current.stage, "minimum")
         self.assertTrue(self.manager.suspended)
+
+
+class CancellationTests(unittest.IsolatedAsyncioTestCase):
+    setup_recovery = DurableTests.setup_recovery
+    def setup_real_power(self):
+        from custom_components.airzone_flexa.power import PowerController
+        from custom_components.airzone_flexa.switch_health import SwitchHealth
+        from test_power import Switch
+        recovery = self.setup_recovery()
+        self.switch = Switch()
+        self.guard = SwitchHealth(configured=True)
+        self.guard.observe_switch(0, "on")
+        self.guard.observe_probe(15, confirmed=True)
+        self.guard.observe_probe(30, confirmed=True)
+        self.guard.tick(30, obligations_clear=True)
+        self.now = 30
+        journal = self.power
+        async def mark(pending):
+            journal.flag = pending
+        journal.mark_pending = mark
+        recovery.power = PowerController(self.manager, self.switch, journal,
+            switch_health=self.guard, clock=lambda: self.now, sleep=recovery.sleep)
+        async def cancel(*, expected, no_dispatch):
+            assert no_dispatch is True and self.store.current == expected
+            self.store.current = None
+        self.store.cancel_unstarted = cancel
+        return recovery
+
+    async def test_expired_preparation_releases_maintenance(self):
+        from custom_components.airzone_flexa.power import PreparationCancelled
+        recovery = self.setup_real_power()
+        original = self.store.save
+        async def save(checkpoint, *, expected):
+            await original(checkpoint, expected=expected)
+            self.now = 60
+        self.store.save = save
+        with self.assertRaises(PreparationCancelled):
+            await recovery.run(self.settings, approved_mode=4)
+        self.assertIsNone(self.store.current)
+        self.assertFalse(self.manager.suspended)
+        self.assertEqual(self.switch.calls, [])
+
+    async def test_revoked_preparation_releases_maintenance(self):
+        from custom_components.airzone_flexa.power import PreparationCancelled
+        recovery = self.setup_real_power()
+        original = self.store.save
+        async def save(checkpoint, *, expected):
+            await original(checkpoint, expected=expected)
+            self.guard.observe_switch(30, "unknown")
+        self.store.save = save
+        with self.assertRaises(PreparationCancelled):
+            await recovery.run(self.settings, approved_mode=4)
+        self.assertIsNone(self.store.current)
+        self.assertFalse(self.manager.suspended)
+        self.assertEqual(self.switch.calls, [])
+
+    async def test_failed_cancel_keeps_checkpoint(self):
+        from custom_components.airzone_flexa.power import PreparationCancelled
+        recovery = self.setup_real_power()
+        original = self.store.save
+        async def save(checkpoint, *, expected):
+            await original(checkpoint, expected=expected)
+            self.now = 60
+        async def cancel(**kwargs):
+            raise OSError("storage failure")
+        self.store.save = save
+        self.store.cancel_unstarted = cancel
+        with self.assertRaises(OSError):
+            await recovery.run(self.settings, approved_mode=4)
+        self.assertIsNotNone(self.store.current)
+        self.assertTrue(self.manager.suspended)
+        self.assertEqual(self.switch.calls, [])
