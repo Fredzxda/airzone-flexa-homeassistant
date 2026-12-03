@@ -27,8 +27,10 @@ class ClosureTests(unittest.IsolatedAsyncioTestCase):
         return await self.closure.close(self.incident, owner=self.owner)
 
     async def test_order_and_success(self):
-        async def checkpoint(**kwargs):
-            self.legacy.retire.assert_awaited_once()
+        async def checkpoint(incident, *, owner):
+            self.assertEqual(incident, self.incident)
+            self.assertIs(owner, self.owner)
+            self.legacy.retire.assert_awaited_once_with(incident, owner=owner)
             return True
         async def clear(*args, **kwargs):
             self.checkpoint.retire.assert_awaited_once()
