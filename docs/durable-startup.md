@@ -1,0 +1,5 @@
+# Durable startup routing
+
+Run before producers start. Invalidate switch evidence, load electrical journal, hold persisted incoherence, restore pending power using ON only before loading settings. Resume register checkpoints only after electrical reconciliation and absence of conflicting legacy/incident obligations. Never resume a prepared checkpoint into a new cut. Manual confirmation remains explicit.
+
+This is a routing component, not yet wired to HA lifecycle. Failed electrical confirmation at startup currently returns power_recovery_required with startup suspension retained; the degraded Modbus recovery handoff still needs implementation. Legacy restoration and incident routing require runtime handlers. Startup results are not notification delivery. Cross-store serialization and real storage tests remain required.

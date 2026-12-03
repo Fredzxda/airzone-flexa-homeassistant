@@ -173,6 +173,8 @@ class DurableRecovery(RecoveryCoordinator):
                 elif manual_confirmed:
                     raise RecoveryError("Manual restoration already confirmed")
             elif checkpoint.stage == "prepared":
+                if not fresh:
+                    raise RecoveryError("Interrupted preparation requires explicit resolution")
                 if pending or await self.power.switch.state() != "on":
                     if fresh and not pending:
                         raise PreparationCancelled("Unexpected switch state before cut")

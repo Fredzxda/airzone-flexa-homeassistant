@@ -1,0 +1,69 @@
+"""Startup routing before any ordinary producers or power authorization."""
+import asyncio
+
+
+class DurableStartup:
+    def __init__(self, manager, power, journal, recovery, checkpoints, legacy, incidents):
+        self.manager = manager
+        self.power = power
+        self.journal = journal
+        self.recovery = recovery
+        self.checkpoints = checkpoints
+        self.legacy = legacy
+        self.incidents = incidents
+        self.lock = asyncio.Lock()
+
+    async def run(self):
+        async with self.lock:
+            self.manager.suspend(reason="startup")
+            try:
+                await self.manager.drain()
+                guard = None if self.power is None else self.power.switch_health
+                if guard is not None:
+                    now = self.power.clock()
+                    guard.invalidate(now)
+                    guard.observe_switch(now, "unknown")
+                marker = await self.journal.raw_marker()
+                pending = await self.journal.pending()
+                incoherent = marker is not None and marker.get("incoherent") is True
+                if incoherent:
+                    if guard is None or marker["switch_id"] != self.journal.switch_id:
+                        return "switch_intervention"
+                    guard.hold_incoherence(self.power.clock())
+                if pending:
+                    if self.power is None:
+                        return "switch_intervention"
+                    # Restore power before reading potentially corrupt settings.
+                    # Only ON commands are permitted by recover_interrupted.
+                    try:
+                        await self.power.recover_interrupted()
+                    except Exception:
+                        # Keep startup protection. A matching checkpoint may
+                        # permit the durable coordinator's degraded pathway.
+                        return "power_recovery_required"
+                checkpoint = await self.checkpoints.load()
+                legacy = await self.legacy.load()
+                incident = await self.incidents.current_incident()
+                if incident is not None:
+                    return "incident"
+                if legacy is not None:
+                    return "conflicting_settings" if checkpoint is not None else "legacy_recovery"
+                if checkpoint is None:
+                    self.manager.resume(reason="startup")
+                    return "degraded" if incoherent else "normal"
+                if checkpoint.stage == "prepared":
+                    return "await_manual_confirmation" if checkpoint.switch_id is None else "interrupted_preparation"
+                if checkpoint.switch_id is None and checkpoint.stage == "power_started":
+                    return "await_manual_confirmation"
+                # Producers are not started yet; maintenance ownership protects
+                # all register transactions during the handoff.
+                self.manager.resume(reason="startup")
+                failures = await self.recovery.resume()
+                if failures:
+                    self.manager.suspend(reason="startup")
+                    return "settings_recovery_required"
+                marker = await self.journal.raw_marker()
+                return "degraded" if marker is not None and marker.get("incoherent") is True else "normal"
+            except BaseException:
+                self.manager.suspend(reason="startup")
+                raise
