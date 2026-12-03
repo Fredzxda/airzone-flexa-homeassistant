@@ -1,3 +1,17 @@
 # Recovery integration tests
 
 test_integration_startup combines real DurableStartup, DurableRecovery, PowerController, CommandManager, MaintenanceExecutor, CheckpointExecutor and SwitchHealth. Only physical switch, register bus, journal/checkpoint storage, incident lookup and settle delays are simulated. Tests verify confirmed and unconfirmed ON restoration, failed live mode validation and retry, register-only continuation and interrupted preparation. Each recovery is bounded by a two-second test timeout; no physical equipment is contacted. Real Home Assistant Store adapters, runtime lifecycle and notification integration remain separate future tests.
+## Next integration layer
+
+The startup fixture now also exercises real SwitchReconciliation, feeding confirmed register 9 reads from CommandManager into SwitchHealth. Four scenarios cover successful release, remaining settings, renewed startup evidence and storage failure. No extra physical commands are expected. Probe scheduling itself is still simulated.
+
+## Validation roadmap
+
+1. Retain unit tests and expand real-component integration tests, including interruptions at durable stage boundaries.
+2. Exercise actual storage adapters with Home Assistant test fixtures and recreated instances.
+3. Build a Flexa V1.1 simulator using a local PyModbus TCP server in GitHub Actions, with up to six zones, burst reads and controlled faults.
+4. Exercise Home Assistant lifecycle, entities, services and notifications using a compatible pytest-homeassistant-custom-component environment.
+5. Combine Home Assistant and the TCP simulator in system tests; add coverage reporting and selected real timing tests.
+6. Validate against physical Flexa hardware before release, with explicit user approval for electrical operations.
+
+Keep fast simulated timing for routine CI. The simulator is not proof of hardware equivalence. HACS/hassfest validation remains separate from functional validation.

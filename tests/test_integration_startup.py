@@ -9,6 +9,8 @@ from custom_components.airzone_flexa.durable_recovery import DurableRecovery
 from custom_components.airzone_flexa.durable_startup import DurableStartup
 from custom_components.airzone_flexa.power import PowerController
 from custom_components.airzone_flexa.switch_health import SwitchHealth
+from custom_components.airzone_flexa.switch_reconciliation import SwitchReconciliation
+from custom_components.airzone_flexa.power import PowerError
 from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint
 from custom_components.airzone_flexa.restoration import ZoneSettings
 from custom_components.airzone_flexa.recovery import RecoveryError
@@ -25,6 +27,9 @@ class Journal:
     async def mark_pending(self, pending):
         assert not self.marker.get("incoherent")
         self.marker["pending"] = pending
+    async def clear_incoherent(self, *, expected, verified):
+        assert expected == self.marker and verified is True
+        self.marker = {"pending": False, "switch_id": self.switch_id}
     async def mark_incoherent(self, *, expected, verified):
         assert expected == self.marker and verified is True
         self.marker.update(pending=False, incoherent=True)
@@ -60,8 +65,9 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def sleep(seconds):
             self.delays.append(seconds)
             await asyncio.sleep(0)
+        self.now = 30
         self.power = PowerController(self.manager, self.switch, self.journal,
-            switch_health=self.guard, clock=lambda: 30, sleep=sleep)
+            switch_health=self.guard, clock=lambda: self.now, sleep=sleep)
         executor = MaintenanceExecutor(self.manager, self.legacy, sleep=sleep)
         self.recovery = DurableRecovery(self.manager, self.power, executor, [1],
             self.checkpoints, self.journal, controller_id="c",
@@ -120,3 +126,74 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.switch.calls, [])
         self.assertEqual(self.checkpoints.current.stage, "prepared")
         self.assertTrue(self.manager.suspended)
+
+    async def setup_reconciliation(self):
+        self.setup_system()
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "degraded")
+        async def obligations_clear():
+            return (await self.checkpoints.load() is None
+                    and await self.legacy.load() is None
+                    and not await self.journal.pending())
+        self.reconciliation = SwitchReconciliation(self.power, self.journal, obligations_clear)
+        self.now = 150
+        self.guard.tick(self.now, obligations_clear=True)
+        self.switch.confirms = True
+        self.guard.observe_switch(self.now, "on")
+
+    async def probe(self, now):
+        self.now = now
+        result = await self.manager.execute(9, health_probe=True, max_attempts=1)
+        self.guard.observe_probe(now, confirmed=result.status == "confirmed")
+
+    async def test_degraded_to_normal_after_fresh_probes(self):
+        await self.setup_reconciliation()
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        await self.probe(165)
+        self.assertFalse(await self.reconciliation.step())
+        await self.probe(180)
+        self.assertTrue(await self.reconciliation.step())
+        self.assertFalse(self.journal.marker.get("incoherent", False))
+        self.assertTrue(self.guard.can_restart(self.now))
+        self.assertEqual(self.guard.drain_events(), ("switch_degraded", "switch_recovered"))
+        self.assertEqual(self.switch.calls, [True] * 3)
+
+    async def test_remaining_settings_prevent_electrical_release(self):
+        await self.setup_reconciliation()
+        self.checkpoints.current = RecoveryCheckpoint("c", self.journal.switch_id,
+            4, self.settings, "minimum")
+        await self.probe(165)
+        await self.probe(180)
+        self.assertFalse(await self.reconciliation.step())
+        self.assertTrue(self.journal.marker["incoherent"])
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        self.assertEqual(self.switch.calls, [True] * 3)
+
+    async def test_restart_requires_new_evidence(self):
+        await self.setup_reconciliation()
+        await self.probe(165)
+        await self.probe(180)
+        self.assertEqual(await self.startup.run(), "degraded")
+        self.assertFalse(await self.reconciliation.step())
+        self.guard.observe_switch(self.now, "on")
+        await self.probe(195)
+        self.assertFalse(await self.reconciliation.step())
+        await self.probe(210)
+        self.assertTrue(await self.reconciliation.step())
+        self.assertTrue(self.guard.can_restart(self.now))
+
+    async def test_failed_storage_keeps_power_blocked(self):
+        await self.setup_reconciliation()
+        await self.probe(165)
+        await self.probe(180)
+        async def fail(**kwargs):
+            raise OSError("Storage unavailable")
+        self.journal.clear_incoherent = fail
+        with self.assertRaises(OSError):
+            await self.reconciliation.step()
+        self.assertTrue(self.journal.marker["incoherent"])
+        self.assertNotIn("switch_recovered", self.guard.drain_events())
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        self.assertEqual(self.switch.calls, [True] * 3)
