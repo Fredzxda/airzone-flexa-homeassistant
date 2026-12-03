@@ -1,5 +1,6 @@
 """Startup routing before any ordinary producers or power authorization."""
 import asyncio
+from .power import PowerError
 
 
 class DurableStartup:
@@ -30,6 +31,7 @@ class DurableStartup:
                     if guard is None or marker["switch_id"] != self.journal.switch_id:
                         return "switch_intervention"
                     guard.hold_incoherence(self.power.clock())
+                unconfirmed = False
                 if pending:
                     if self.power is None:
                         return "switch_intervention"
@@ -37,9 +39,9 @@ class DurableStartup:
                     # Only ON commands are permitted by recover_interrupted.
                     try:
                         await self.power.recover_interrupted()
+                    except PowerError:
+                        unconfirmed = True
                     except Exception:
-                        # Keep startup protection. A matching checkpoint may
-                        # permit the durable coordinator's degraded pathway.
                         return "power_recovery_required"
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
@@ -48,6 +50,15 @@ class DurableStartup:
                     return "incident"
                 if legacy is not None:
                     return "conflicting_settings" if checkpoint is not None else "legacy_recovery"
+                if unconfirmed:
+                    if (checkpoint is None or checkpoint.stage == "prepared"
+                            or checkpoint.switch_id != self.journal.switch_id):
+                        return "power_recovery_required"
+                    failures = await self.recovery.resume_after_unconfirmed_power(expected=checkpoint)
+                    if failures:
+                        self.manager.suspend(reason="startup")
+                        return "settings_recovery_required"
+                    return "degraded"
                 if checkpoint is None:
                     self.manager.resume(reason="startup")
                     return "degraded" if incoherent else "normal"

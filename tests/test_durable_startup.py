@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from custom_components.airzone_flexa.command_manager import CommandManager
 from custom_components.airzone_flexa.switch_health import SwitchHealth
 from custom_components.airzone_flexa.durable_startup import DurableStartup
+from custom_components.airzone_flexa.power import PowerError
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
@@ -22,7 +23,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             self.marker["pending"] = False
         self.power = SimpleNamespace(switch_health=self.guard, clock=lambda: 30,
             recover_interrupted=AsyncMock(side_effect=restore))
-        self.recovery = SimpleNamespace(resume=AsyncMock(return_value=[]))
+        self.recovery = SimpleNamespace(resume=AsyncMock(return_value=[]), resume_after_unconfirmed_power=AsyncMock(return_value=[]))
         self.checkpoints = SimpleNamespace(load=AsyncMock(return_value=None if stage is None else
             SimpleNamespace(stage=stage, switch_id="switch.flexa")))
         self.legacy = SimpleNamespace(load=AsyncMock(return_value=None))
@@ -78,4 +79,37 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         self.legacy.load.return_value = [{"zone": 1}]
         self.assertEqual(await startup.run(), "conflicting_settings")
         self.recovery.resume.assert_not_awaited()
+        self.assertTrue(self.manager.suspended)
+
+    async def test_unconfirmed_power_handoff(self):
+        startup = self.setup_case("power_started", pending=True)
+        self.power.recover_interrupted.side_effect = PowerError("unconfirmed")
+        self.assertEqual(await startup.run(), "degraded")
+        self.recovery.resume_after_unconfirmed_power.assert_awaited_once_with(expected=self.checkpoints.load.return_value)
+        self.recovery.resume.assert_not_awaited()
+
+    async def test_unconfirmed_power_without_checkpoint(self):
+        startup = self.setup_case(pending=True)
+        self.power.recover_interrupted.side_effect = PowerError("unconfirmed")
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        self.recovery.resume_after_unconfirmed_power.assert_not_awaited()
+
+    async def test_unconfirmed_power_conflicting_settings(self):
+        startup = self.setup_case("power_started", pending=True)
+        self.power.recover_interrupted.side_effect = PowerError("unconfirmed")
+        self.legacy.load.return_value = [{"zone": 1}]
+        self.assertEqual(await startup.run(), "conflicting_settings")
+        self.recovery.resume_after_unconfirmed_power.assert_not_awaited()
+
+    async def test_unconfirmed_power_prepared(self):
+        startup = self.setup_case("prepared", pending=True)
+        self.power.recover_interrupted.side_effect = PowerError("unconfirmed")
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        self.recovery.resume_after_unconfirmed_power.assert_not_awaited()
+
+    async def test_unconfirmed_power_failed_settings(self):
+        startup = self.setup_case("power_started", pending=True)
+        self.power.recover_interrupted.side_effect = PowerError("unconfirmed")
+        self.recovery.resume_after_unconfirmed_power.return_value = [object()]
+        self.assertEqual(await startup.run(), "settings_recovery_required")
         self.assertTrue(self.manager.suspended)

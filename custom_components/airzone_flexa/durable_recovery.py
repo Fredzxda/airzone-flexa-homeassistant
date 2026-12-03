@@ -129,6 +129,42 @@ class DurableRecovery(RecoveryCoordinator):
     async def resume(self):
         return await self._operate(None, fresh=False)
 
+    async def resume_after_unconfirmed_power(self, *, expected):
+        """Startup-only handoff after an ON restoration attempt has ended."""
+        if not isinstance(self.power, PowerController) or self.power.switch_health is None:
+            raise RecoveryError("Supervised power recovery required")
+        if expected is None or expected.stage == "prepared" or expected.switch_id != self.switch_id:
+            raise RecoveryError("No matching started recovery")
+        if self.power.lock.locked() or self.power.status != "failed":
+            raise RecoveryError("Electrical operation not confirmed finished")
+        if "startup" not in self.manager.suspension_reasons:
+            raise RecoveryError("Startup protection required")
+        # No ordinary producers may run during startup. Establish maintenance
+        # before removing startup/manual protection.
+        self.manager.suspend(reason="maintenance")
+        was_manual = "manual" in self.manager.suspension_reasons
+        self.manager.resume(reason="manual")
+        owner = None
+        resolved = False
+        try:
+            owner = self.manager.begin_maintenance()
+            await self.manager.drain()
+            if await self.store.load() != expected or await self.executor.journal.load() is not None:
+                raise RecoveryError("Recovery evidence changed")
+            if not await self.power_journal.pending():
+                raise RecoveryError("Pending power evidence required")
+            self.manager.resume(reason="startup")
+            failures = await self._restore_degraded(expected, owner)
+            resolved = not failures
+            return failures
+        finally:
+            if not resolved:
+                self.manager.suspend(reason="startup")
+                if was_manual:
+                    self.manager.suspend(reason="manual")
+            if owner is not None:
+                self.manager.end_maintenance(owner, resolved=resolved)
+
     async def _operate(self, checkpoint, *, fresh, manual_confirmed=False):
         reservation = None
         if fresh and isinstance(self.power, PowerController):
