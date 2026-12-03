@@ -21,10 +21,12 @@ class PowerController:
 
     def __init__(self, manager, switch: PowerSwitch, journal: RecoveryJournal,
                  *, off_seconds=5, confirmation_timeout=15, sleep=asyncio.sleep,
-                 presence_lifecycle=None):
+                 presence_lifecycle=None, switch_health=None, clock=None):
         if not 1 <= off_seconds <= 60 or confirmation_timeout <= 0:
             raise ValueError("Invalid power timing")
         self.manager = manager
+        self.switch_health = switch_health
+        self.clock = clock or (lambda: asyncio.get_running_loop().time())
         self.presence_lifecycle = presence_lifecycle
         self.switch = switch
         self.journal = journal
@@ -50,6 +52,10 @@ class PowerController:
                 continue
         raise PowerError("Power restoration not confirmed")
 
+    def require_restart_allowed(self):
+        if self.switch_health is not None and not self.switch_health.can_restart(self.clock()):
+            raise PowerError("New power cycle inhibited by switch supervision")
+
     async def restart(self, *, owner=None):
         if self.lock.locked():
             raise PowerError("Power operation already running")
@@ -59,6 +65,7 @@ class PowerController:
                 raise PowerError("Exclusive maintenance required")
             if "manual" in self.manager.suspension_reasons:
                 raise PowerError("Maintenance already active")
+            self.require_restart_allowed()
             async with asyncio.timeout(self.confirmation_timeout):
                 if await self.switch.state() != "on":
                     raise PowerError("Power switch must initially be on")
@@ -69,8 +76,11 @@ class PowerController:
                 await self.manager.drain()
                 if self.presence_lifecycle is not None:
                     await self.presence_lifecycle.before_power()
-                await self.journal.mark_pending(True)
+                self.require_restart_allowed()
+                if await self.switch.state() != "on":
+                    raise PowerError("Power switch changed before cut")
                 pending = True
+                await self.journal.mark_pending(True)
                 self.status = "cutting_power"
                 try:
                     await self._set(False)
@@ -79,8 +89,8 @@ class PowerController:
                 finally:
                     self.status = "restoring_power"
                     await self._restore()
-                    restored = True
                     await self.journal.mark_pending(False)
+                    restored = True
                 self.status = "power_restored"
             except BaseException:
                 self.status = "failed"
