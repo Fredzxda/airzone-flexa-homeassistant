@@ -35,6 +35,7 @@ class PowerController:
         self.sleep = sleep
         self.lock = asyncio.Lock()
         self.status = "idle"
+        self._reservation = None
 
     async def _set(self, enabled):
         expected = "on" if enabled else "off"
@@ -56,7 +57,28 @@ class PowerController:
         if self.switch_health is not None and not self.switch_health.can_restart(self.clock()):
             raise PowerError("New power cycle inhibited by switch supervision")
 
-    async def restart(self, *, owner=None):
+    def reserve_restart(self):
+        if self.lock.locked() or self.manager.maintenance_owner is not None:
+            raise PowerError("Power preparation already active")
+        self.require_restart_allowed()
+        token = object()
+        revision = self.switch_health.switch_revision if self.switch_health is not None else None
+        self._reservation = (token, self.clock() + 60, revision)
+        return token
+
+    def cancel_reservation(self, token):
+        if self._reservation is not None and self._reservation[0] is token:
+            self._reservation = None
+
+    def _check_reservation(self, reservation):
+        token, deadline, revision = reservation
+        if self.clock() >= deadline:
+            raise PowerError("Power authorization expired")
+        if self.switch_health is not None and (
+                self.switch_health.switch_revision != revision or self.switch_health.state != "on"):
+            raise PowerError("Switch changed during power preparation")
+
+    async def restart(self, *, owner=None, reservation=None):
         if self.lock.locked():
             raise PowerError("Power operation already running")
         async with self.lock:
@@ -65,7 +87,18 @@ class PowerController:
                 raise PowerError("Exclusive maintenance required")
             if "manual" in self.manager.suspension_reasons:
                 raise PowerError("Maintenance already active")
-            self.require_restart_allowed()
+            if reservation is None:
+                if self.switch_health is not None and owner is not None:
+                    raise PowerError("Maintenance requires prior power authorization")
+                self.require_restart_allowed()
+                revision = self.switch_health.switch_revision if self.switch_health is not None else None
+                authorization = (object(), self.clock() + 60, revision)
+            else:
+                authorization = self._reservation
+                if authorization is None or authorization[0] is not reservation:
+                    raise PowerError("Invalid or consumed power authorization")
+            self._reservation = None
+            self._check_reservation(authorization)
             async with asyncio.timeout(self.confirmation_timeout):
                 if await self.switch.state() != "on":
                     raise PowerError("Power switch must initially be on")
@@ -76,13 +109,16 @@ class PowerController:
                 await self.manager.drain()
                 if self.presence_lifecycle is not None:
                     await self.presence_lifecycle.before_power()
-                self.require_restart_allowed()
+                self._check_reservation(authorization)
                 if await self.switch.state() != "on":
                     raise PowerError("Power switch changed before cut")
                 pending = True
                 await self.journal.mark_pending(True)
                 self.status = "cutting_power"
                 try:
+                    if await self.switch.state() != "on":
+                        raise PowerError("Power switch changed before cut")
+                    self._check_reservation(authorization)
                     await self._set(False)
                     self.status = "power_off"
                     await self.sleep(self.off_seconds)

@@ -1,4 +1,5 @@
 """Coordinate durable full recovery and startup continuation."""
+from .power import PowerController
 from .recovery import RecoveryCoordinator, RecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
@@ -99,7 +100,15 @@ class DurableRecovery(RecoveryCoordinator):
         return await self._operate(None, fresh=False)
 
     async def _operate(self, checkpoint, *, fresh, manual_confirmed=False):
-        owner = self.manager.begin_maintenance()
+        reservation = None
+        if fresh and isinstance(self.power, PowerController):
+            reservation = self.power.reserve_restart()
+        try:
+            owner = self.manager.begin_maintenance()
+        except BaseException:
+            if reservation is not None:
+                self.power.cancel_reservation(reservation)
+            raise
         resolved = False
         try:
             await self.manager.drain()
@@ -140,7 +149,10 @@ class DurableRecovery(RecoveryCoordinator):
                 if await self._read(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
                     raise RecoveryError("Operating mode changed")
                 checkpoint = await self._advance(checkpoint, "power_started")
-                await self.power.restart(owner=owner)
+                if reservation is not None:
+                    await self.power.restart(owner=owner, reservation=reservation)
+                else:
+                    await self.power.restart(owner=owner)
                 checkpoint = await self._advance(checkpoint, "power_restored")
             elif checkpoint.stage == "power_started":
                 if pending:
@@ -156,4 +168,6 @@ class DurableRecovery(RecoveryCoordinator):
             resolved = not failures
             return failures
         finally:
+            if reservation is not None:
+                self.power.cancel_reservation(reservation)
             self.manager.end_maintenance(owner, resolved=resolved)

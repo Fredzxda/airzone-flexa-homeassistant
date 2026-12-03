@@ -22,6 +22,7 @@ class SwitchHealth:
         self.reported = False
         self.events = []
         self.clear = False
+        self.switch_revision = 0
 
     def _time(self, now):
         if not math.isfinite(now) or (self.last_time is not None and now < self.last_time):
@@ -34,6 +35,7 @@ class SwitchHealth:
             return
         state = state if state in ("on", "off") else "unknown"
         if state != self.state:
+            self.switch_revision += 1
             self.state = state
             self.on_since = now if state == "on" else None
             self.good_reads = 0

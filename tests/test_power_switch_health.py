@@ -76,3 +76,56 @@ class PowerSwitchHealthTests(unittest.IsolatedAsyncioTestCase):
             await self.power.restart()
         self.assertTrue(self.journal.pending)
         self.assertTrue(self.manager.suspended)
+
+    async def test_reservation_survives_maintenance_invalidation(self):
+        self.ready()
+        token = self.power.reserve_restart()
+        owner = self.manager.begin_maintenance()
+        self.guard.invalidate(30)
+        await self.power.restart(owner=owner, reservation=token)
+        self.assertEqual(self.switch.calls, [False, True])
+        with self.assertRaises(PowerError):
+            await self.power.restart(owner=owner, reservation=token)
+        self.manager.end_maintenance(owner, resolved=True)
+
+    async def test_reservation_revoked_even_if_switch_returns(self):
+        self.ready()
+        token = self.power.reserve_restart()
+        owner = self.manager.begin_maintenance()
+        self.guard.observe_switch(30, "unknown")
+        self.guard.observe_switch(30, "on")
+        with self.assertRaises(PowerError):
+            await self.power.restart(owner=owner, reservation=token)
+        self.assertEqual(self.switch.calls, [])
+        self.manager.end_maintenance(owner, resolved=True)
+
+    async def test_expired_reservation(self):
+        self.ready()
+        token = self.power.reserve_restart()
+        owner = self.manager.begin_maintenance()
+        self.now = 90
+        with self.assertRaises(PowerError):
+            await self.power.restart(owner=owner, reservation=token)
+        self.assertEqual(self.switch.calls, [])
+        self.manager.end_maintenance(owner, resolved=True)
+
+    async def test_cancelled_reservation(self):
+        self.ready()
+        token = self.power.reserve_restart()
+        self.power.cancel_reservation(token)
+        with self.assertRaises(PowerError):
+            await self.power.restart(reservation=token)
+        self.assertEqual(self.switch.calls, [])
+
+    async def test_switch_changes_during_marker_save(self):
+        self.ready()
+        original = self.journal.mark_pending
+        async def mark(pending):
+            await original(pending)
+            if pending:
+                self.guard.observe_switch(30, "unknown")
+        self.journal.mark_pending = mark
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        self.assertNotIn(False, self.switch.calls)
+        self.assertFalse(self.journal.pending)
