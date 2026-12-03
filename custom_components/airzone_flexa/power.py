@@ -36,6 +36,11 @@ class PowerController:
         self.lock = asyncio.Lock()
         self.status = "idle"
         self._reservation = None
+        self.preparation_count = 0
+        self.preparation_total = 0.0
+        self.preparation_max = 0.0
+        self.preparation_last = None
+        self.authorization_expired = 0
 
     async def _set(self, enabled):
         expected = "on" if enabled else "off"
@@ -63,7 +68,7 @@ class PowerController:
         self.require_restart_allowed()
         token = object()
         revision = self.switch_health.switch_revision if self.switch_health is not None else None
-        self._reservation = (token, self.clock() + 60, revision)
+        self._reservation = (token, self.clock() + 30, revision)
         return token
 
     def cancel_reservation(self, token):
@@ -73,6 +78,7 @@ class PowerController:
     def _check_reservation(self, reservation):
         token, deadline, revision = reservation
         if self.clock() >= deadline:
+            self.authorization_expired += 1
             raise PowerError("Power authorization expired")
         if self.switch_health is not None and (
                 self.switch_health.switch_revision != revision or self.switch_health.state != "on"):
@@ -92,7 +98,7 @@ class PowerController:
                     raise PowerError("Maintenance requires prior power authorization")
                 self.require_restart_allowed()
                 revision = self.switch_health.switch_revision if self.switch_health is not None else None
-                authorization = (object(), self.clock() + 60, revision)
+                authorization = (object(), self.clock() + 30, revision)
             else:
                 authorization = self._reservation
                 if authorization is None or authorization[0] is not reservation:
@@ -105,6 +111,7 @@ class PowerController:
             self.manager.suspend(reason="manual")
             pending = False
             restored = False
+            supervising = False
             try:
                 await self.manager.drain()
                 if self.presence_lifecycle is not None:
@@ -119,6 +126,14 @@ class PowerController:
                     if await self.switch.state() != "on":
                         raise PowerError("Power switch changed before cut")
                     self._check_reservation(authorization)
+                    duration = self.clock() - (authorization[1] - 30)
+                    self.preparation_count += 1
+                    self.preparation_total += duration
+                    self.preparation_last = duration
+                    self.preparation_max = max(self.preparation_max, duration)
+                    if self.switch_health is not None:
+                        self.switch_health.begin_power_operation(self.clock())
+                        supervising = True
                     await self._set(False)
                     self.status = "power_off"
                     await self.sleep(self.off_seconds)
@@ -132,6 +147,8 @@ class PowerController:
                 self.status = "failed"
                 raise
             finally:
+                if supervising:
+                    self.switch_health.end_power_operation(self.clock(), "on" if restored else "unknown")
                 if not pending or restored:
                     self.manager.resume(reason="manual")
 
@@ -141,11 +158,18 @@ class PowerController:
             self.manager.suspend(reason="manual")
             await self.manager.drain()
             self.status = "restoring_power"
+            restored = False
+            if self.switch_health is not None:
+                self.switch_health.begin_power_operation(self.clock())
             try:
                 await self._restore()
                 await self.journal.mark_pending(False)
+                restored = True
             except BaseException:
                 self.status = "failed"
                 raise
+            finally:
+                if self.switch_health is not None:
+                    self.switch_health.end_power_operation(self.clock(), "on" if restored else "unknown")
             self.manager.resume(reason="manual")
             self.status = "power_restored"

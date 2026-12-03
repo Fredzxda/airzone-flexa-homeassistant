@@ -23,6 +23,7 @@ class SwitchHealth:
         self.events = []
         self.clear = False
         self.switch_revision = 0
+        self.power_operation = False
 
     def _time(self, now):
         if not math.isfinite(now) or (self.last_time is not None and now < self.last_time):
@@ -39,7 +40,7 @@ class SwitchHealth:
             self.state = state
             self.on_since = now if state == "on" else None
             self.good_reads = 0
-        if state != "on":
+        if state != "on" and not self.power_operation:
             self.degraded = True
         self._evaluate(now)
 
@@ -67,7 +68,7 @@ class SwitchHealth:
         self._evaluate(now)
 
     def _evaluate(self, now):
-        if not self.configured:
+        if not self.configured or self.power_operation:
             return
         if self.state != "on":
             if self.bad_since is None:
@@ -84,8 +85,24 @@ class SwitchHealth:
                 self.events.append("switch_recovered")
             self.reported = False
 
+    def begin_power_operation(self, now):
+        self._time(now)
+        if self.power_operation:
+            raise RuntimeError("Power operation already active")
+        self.power_operation = True
+        self.invalidate(now)
+
+    def end_power_operation(self, now, state):
+        self._time(now)
+        self.power_operation = False
+        self.invalidate(now)
+        self.on_since = None
+        self.state = "unknown"
+        self.switch_revision += 1
+        self.observe_switch(now, state)
+
     def ready(self, now):
-        return bool(self.configured and self.clear and self.state == "on"
+        return bool(self.configured and not self.power_operation and self.clear and self.state == "on"
                     and self.on_since is not None and now - self.on_since >= self.stable_after
                     and self.last_probe is not None and 0 <= now - self.last_probe <= self.max_sample_gap
                     and self.good_reads >= self.recovery_reads)

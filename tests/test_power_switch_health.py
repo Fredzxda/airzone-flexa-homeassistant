@@ -103,7 +103,7 @@ class PowerSwitchHealthTests(unittest.IsolatedAsyncioTestCase):
         self.ready()
         token = self.power.reserve_restart()
         owner = self.manager.begin_maintenance()
-        self.now = 90
+        self.now = 60
         with self.assertRaises(PowerError):
             await self.power.restart(owner=owner, reservation=token)
         self.assertEqual(self.switch.calls, [])
@@ -129,3 +129,38 @@ class PowerSwitchHealthTests(unittest.IsolatedAsyncioTestCase):
             await self.power.restart()
         self.assertNotIn(False, self.switch.calls)
         self.assertFalse(self.journal.pending)
+
+    async def test_preparation_statistics(self):
+        self.ready()
+        token = self.power.reserve_restart()
+        owner = self.manager.begin_maintenance()
+        self.now = 34
+        await self.power.restart(owner=owner, reservation=token)
+        self.assertEqual(self.power.preparation_last, 4)
+        self.assertEqual(self.power.preparation_count, 1)
+        self.assertEqual(self.power.preparation_total, 4)
+        self.assertEqual(self.power.preparation_max, 4)
+        self.manager.end_maintenance(owner, resolved=True)
+
+    async def test_expected_switch_events(self):
+        self.ready()
+        original = self.switch.set_power
+        async def set_power(enabled):
+            await original(enabled)
+            self.guard.observe_switch(self.now, self.switch.value)
+            self.guard.tick(self.now, obligations_clear=False)
+        self.switch.set_power = set_power
+        await self.power.restart()
+        self.assertFalse(self.guard.power_operation)
+        self.assertFalse(self.guard.degraded)
+        self.assertEqual(self.guard.drain_events(), ())
+        self.assertFalse(self.guard.can_restart(self.now))
+
+    async def test_failed_restore_reopens_supervision(self):
+        self.ready()
+        self.switch.fail_on = True
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        self.assertFalse(self.guard.power_operation)
+        self.assertTrue(self.guard.degraded)
+        self.assertFalse(self.guard.can_restart(self.now))

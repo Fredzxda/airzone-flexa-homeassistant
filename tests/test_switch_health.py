@@ -86,3 +86,16 @@ class SwitchHealthTests(unittest.TestCase):
         self.assertTrue(g.degraded)
         g.observe_probe(65, confirmed=True)
         self.assertFalse(g.degraded)
+
+    def test_planned_off_does_not_notify(self):
+        g = self.guard
+        g.observe_switch(0, "on")
+        g.begin_power_operation(1)
+        g.observe_switch(2, "off")
+        g.tick(130, obligations_clear=False)
+        self.assertEqual(g.drain_events(), ())
+        self.assertFalse(g.can_restart(130))
+        g.end_power_operation(131, "unknown")
+        self.assertTrue(g.degraded)
+        g.tick(251, obligations_clear=False)
+        self.assertEqual(g.drain_events(), ("switch_degraded",))
