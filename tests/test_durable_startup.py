@@ -113,3 +113,50 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         self.recovery.resume_after_unconfirmed_power.return_value = [object()]
         self.assertEqual(await startup.run(), "settings_recovery_required")
         self.assertTrue(self.manager.suspended)
+
+    async def test_retry_after_register_failure_no_power_command(self):
+        startup = self.setup_case("minimum", incoherent=True)
+        self.recovery.resume.return_value = [object()]
+        self.assertEqual(await startup.run(), "settings_recovery_required")
+        self.manager.suspend(reason="manual")
+        async def resume():
+            self.assertNotIn("manual", self.manager.suspension_reasons)
+            self.assertIn("maintenance", self.manager.suspension_reasons)
+            self.manager.resume(reason="maintenance")
+            return []
+        self.recovery.resume.side_effect = resume
+        self.assertEqual(await startup.retry(), "degraded")
+        self.power.recover_interrupted.assert_not_awaited()
+        self.assertFalse(self.manager.suspended)
+
+    async def test_retry_pending_power_only_restores(self):
+        startup = self.setup_case("power_started", pending=True)
+        self.power.recover_interrupted.side_effect = RuntimeError("unconfirmed")
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        async def restore():
+            self.marker["pending"] = False
+        self.power.recover_interrupted.side_effect = restore
+        self.assertEqual(await startup.retry(), "normal")
+        self.assertEqual(self.power.recover_interrupted.await_count, 2)
+        self.recovery.resume.assert_awaited_once()
+
+    async def test_retry_without_block_refused(self):
+        startup = self.setup_case()
+        with self.assertRaises(RuntimeError):
+            await startup.retry()
+        self.journal.raw_marker.assert_not_awaited()
+
+    async def test_retry_does_not_clear_unrelated_manual_block(self):
+        startup = self.setup_case("minimum")
+        self.manager.suspend(reason="startup")
+        self.manager.suspend(reason="manual")
+        self.assertEqual(await startup.retry(), "power_recovery_required")
+        self.recovery.resume.assert_not_awaited()
+
+    async def test_retry_active_owner_refused(self):
+        startup = self.setup_case()
+        self.manager.begin_maintenance()
+        self.manager.suspend(reason="startup")
+        with self.assertRaises(RuntimeError):
+            await startup.retry()
+        self.journal.raw_marker.assert_not_awaited()

@@ -146,6 +146,7 @@ class DurableRecovery(RecoveryCoordinator):
         self.manager.resume(reason="manual")
         owner = None
         resolved = False
+        electrical_resolved = False
         try:
             owner = self.manager.begin_maintenance()
             await self.manager.drain()
@@ -155,12 +156,13 @@ class DurableRecovery(RecoveryCoordinator):
                 raise RecoveryError("Pending power evidence required")
             self.manager.resume(reason="startup")
             failures = await self._restore_degraded(expected, owner)
+            electrical_resolved = True
             resolved = not failures
             return failures
         finally:
             if not resolved:
                 self.manager.suspend(reason="startup")
-                if was_manual:
+                if was_manual and not electrical_resolved:
                     self.manager.suspend(reason="manual")
             if owner is not None:
                 self.manager.end_maintenance(owner, resolved=resolved)

@@ -14,8 +14,18 @@ class DurableStartup:
         self.incidents = incidents
         self.lock = asyncio.Lock()
 
-    async def run(self):
+    async def retry(self):
+        """Explicit retry of a blocked startup, never a new recovery request."""
+        return await self.run(retry=True)
+
+    async def run(self, *, retry=False):
         async with self.lock:
+            if retry and "startup" not in self.manager.suspension_reasons:
+                raise RuntimeError("No blocked startup to retry")
+            if self.manager.maintenance_owner is not None:
+                raise RuntimeError("Maintenance already active")
+            if self.manager.suspension_reasons - {"startup", "manual", "maintenance", "health"}:
+                raise RuntimeError("Separate intervention required")
             self.manager.suspend(reason="startup")
             try:
                 await self.manager.drain()
@@ -60,14 +70,23 @@ class DurableStartup:
                         return "settings_recovery_required"
                     return "degraded"
                 if checkpoint is None:
+                    if self.manager.suspension_reasons & {"manual", "maintenance"}:
+                        return "intervention_required"
                     self.manager.resume(reason="startup")
                     return "degraded" if incoherent else "normal"
                 if checkpoint.stage == "prepared":
                     return "await_manual_confirmation" if checkpoint.switch_id is None else "interrupted_preparation"
                 if checkpoint.switch_id is None and checkpoint.stage == "power_started":
                     return "await_manual_confirmation"
-                # Producers are not started yet; maintenance ownership protects
-                # all register transactions during the handoff.
+                # Preserve maintenance protection across retry handoff, even
+                # if producers have already been started in blocked mode.
+                self.manager.suspend(reason="maintenance")
+                if "manual" in self.manager.suspension_reasons:
+                    if not incoherent or not retry:
+                        return "power_recovery_required"
+                    # Durable incoherence proves the earlier live validation.
+                    # The resumed coordinator will validate again before writes.
+                    self.manager.resume(reason="manual")
                 self.manager.resume(reason="startup")
                 failures = await self.recovery.resume()
                 if failures:
