@@ -2,6 +2,7 @@
 from .restoration import plan, restoration_writes
 from .recovery_checkpoint import STAGES
 from .maintenance import Failure
+from .registers import ZONE_TARGET, ZONE_STATE
 
 
 class CheckpointExecutor:
@@ -37,15 +38,43 @@ class CheckpointExecutor:
             next_checkpoint = checkpoint.advance("verify")
             await self.store.save(next_checkpoint, expected=checkpoint)
             checkpoint = next_checkpoint
+        writes = restoration_writes(checkpoint.settings)
+        failures, mismatches = await self._verify(owner, writes)
+        if failures and len(mismatches) == len(failures):
+            # All final reads succeeded. Correct only confirmed discrepancies,
+            # with targets before states, and at most one corrective pass.
+            # Keep the durable stage at verify so interruption is resumable.
+            for offset in (ZONE_TARGET, ZONE_STATE):
+                group = tuple(write for write in mismatches if write.offset == offset)
+                if not group:
+                    continue
+                await self.validate(checkpoint, owner)
+                if await self.store.load() != checkpoint:
+                    raise RuntimeError("Checkpoint changed")
+                failures = await self.executor._batch(owner, group)
+                if failures:
+                    return failures
+            await self.validate(checkpoint, owner)
+            failures, _ = await self._verify(owner, writes)
+        if not failures:
+            await self.validate(checkpoint, owner)
+            await self.store.save(None, expected=checkpoint)
+        return failures
+
+    async def _verify(self, owner, writes):
         failures = []
-        for write in restoration_writes(checkpoint.settings):
-            result = await manager.execute(
+        mismatches = []
+        for write in writes:
+            result = await self.executor.manager.execute(
                 write.address, presence_mask=write.presence,
                 timeout=self.executor.timeout, max_attempts=1, owner=owner)
             observed = None if result.value is None else result.value & write.mask
-            if result.status != "confirmed" or observed != write.value & write.mask:
-                failures.append(Failure(write.address, write.value & write.mask,
-                                        observed, "verification_failed"))
-        if not failures:
-            await self.store.save(None, expected=checkpoint)
-        return failures
+            expected = write.value & write.mask
+            if result.status != "confirmed" or observed is None:
+                failures.append(Failure(write.address, expected, observed,
+                                        "verification_unavailable"))
+            elif observed != expected:
+                failures.append(Failure(write.address, expected, observed,
+                                        "verification_mismatch"))
+                mismatches.append(write)
+        return failures, mismatches

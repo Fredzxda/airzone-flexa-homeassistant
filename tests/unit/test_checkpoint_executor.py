@@ -1,5 +1,5 @@
 import unittest
-from custom_components.airzone_flexa.command_manager import CommandManager
+from custom_components.airzone_flexa.command_manager import CommandManager, TransportError
 from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
 from custom_components.airzone_flexa.checkpoint_executor import CheckpointExecutor
 from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint, STAGES
@@ -65,3 +65,28 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             await CheckpointExecutor(executor, store, validate).run(checkpoint, owner=owner)
         self.assertEqual(store.current, checkpoint)
         self.assertEqual(bus.words[259], 180)
+
+    async def test_unavailable_and_mismatch_are_distinct(self):
+        checkpoint = RecoveryCheckpoint("c", "s", 4,
+            (ZoneSettings(1, 180, 300, 220, 4),), "verify")
+        bus = Bus()
+        bus.words[259] = 300
+        bus.words[256] = 0
+        original_read = bus.read
+        async def read(address):
+            if address == 256:
+                raise TransportError("Unavailable")
+            return await original_read(address)
+        bus.read = read
+        manager = CommandManager(bus)
+        store = Store(checkpoint)
+        async def validate(checkpoint, owner):
+            pass
+        owner = manager.begin_maintenance()
+        failures = await CheckpointExecutor(
+            MaintenanceExecutor(manager, None), store, validate).run(checkpoint, owner=owner)
+        self.assertEqual([(f.address, f.status) for f in failures],
+                         [(259, "verification_mismatch"), (256, "verification_unavailable")])
+        self.assertEqual(store.current, checkpoint)
+        self.assertEqual(bus.words[259], 300)
+        self.assertEqual(bus.words[256], 0)

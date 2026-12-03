@@ -555,3 +555,98 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
         self.assertEqual(self.write_attempts, writes_before)
         self.assert_live_restored()
+
+    def inject_final_mismatch(self, changes):
+        original_save = self.checkpoints.save
+        async def save(checkpoint, *, expected):
+            await original_save(checkpoint, expected=expected)
+            if checkpoint is not None and checkpoint.stage == "verify":
+                self.bus.words.update(changes)
+        self.checkpoints.save = save
+
+    async def test_final_mismatch_corrects_only_affected_registers(self):
+        self.setup_live_restore()
+        self.inject_final_mismatch({515: 290, 256: 6})
+        corrections = []
+        async def write(address, value):
+            if self.checkpoints.current.stage == "verify":
+                corrections.append((address, value))
+            await self.record_write(address, value)
+        self.bus.write = write
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        self.assertEqual(corrections, [(515, 235), (256, 3)])
+        self.assert_live_restored()
+
+    async def test_persistent_final_mismatch_retains_checkpoint(self):
+        self.setup_live_restore()
+        self.inject_final_mismatch({515: 290})
+        corrections = []
+        original_read = self.bus.read
+        async def write(address, value):
+            if self.checkpoints.current.stage == "verify":
+                corrections.append((address, value))
+            await self.record_write(address, value)
+        reads_after_correction = 0
+        async def read(address):
+            nonlocal reads_after_correction
+            if address == 515 and corrections:
+                reads_after_correction += 1
+                if reads_after_correction == 2:
+                    # A confirmed correction subsequently drifts again.
+                    self.bus.words[515] = 290
+            return await original_read(address)
+        self.bus.write, self.bus.read = write, read
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2),
+                         "settings_recovery_required")
+        self.assertEqual(corrections, [(515, 235)])
+        self.assertEqual(self.bus.words[515], 290)
+        await self.assert_live_blocked(stage="verify")
+        self.bus.read = original_read
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertEqual(corrections, [(515, 235), (515, 235)])
+        self.assert_live_restored()
+
+    async def test_mismatch_and_unavailable_read_defer_correction(self):
+        self.setup_live_restore()
+        self.inject_final_mismatch({259: 300})
+        corrections = []
+        faults = []
+        async def write(address, value):
+            if self.checkpoints.current.stage == "verify":
+                corrections.append((address, value))
+            await self.record_write(address, value)
+        async def read(address):
+            if (self.checkpoints.current is not None
+                    and self.checkpoints.current.stage == "verify"
+                    and address == 515 and not faults):
+                faults.append(address)
+                raise TransportError("Cannot verify all targets")
+            return await self.original_read(address)
+        self.bus.write, self.bus.read = write, read
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2),
+                         "settings_recovery_required")
+        self.assertEqual(faults, [515])
+        self.assertEqual(corrections, [])
+        self.assertEqual(self.bus.words[259], 300)
+        await self.assert_live_blocked(stage="verify")
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertEqual(corrections, [(259, 220)])
+        self.assert_live_restored()
+
+    async def test_mode_change_blocks_final_correction(self):
+        self.setup_live_restore()
+        self.inject_final_mismatch({515: 290, 0: 1})
+        corrections = []
+        async def write(address, value):
+            if self.checkpoints.current.stage == "verify":
+                corrections.append((address, value))
+            await self.record_write(address, value)
+        self.bus.write = write
+        with self.assertRaises(RecoveryError):
+            await asyncio.wait_for(self.startup.run(), 2)
+        self.assertEqual(corrections, [])
+        await self.assert_live_blocked(stage="verify")
+        self.bus.words[0] = 4
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertEqual(corrections, [(515, 235)])
+        self.assert_live_restored()
