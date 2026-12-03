@@ -2,7 +2,7 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from test_durable_recovery import Bus, Store
+from tests.fixtures.recovery import Bus, Store
 from custom_components.airzone_flexa.command_manager import CommandManager
 from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
 from custom_components.airzone_flexa.durable_recovery import DurableRecovery

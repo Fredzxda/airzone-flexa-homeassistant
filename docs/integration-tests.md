@@ -15,3 +15,7 @@ The startup fixture now also exercises real SwitchReconciliation, feeding confir
 6. Validate against physical Flexa hardware before release, with explicit user approval for electrical operations.
 
 Keep fast simulated timing for routine CI. The simulator is not proof of hardware equivalence. HACS/hassfest validation remains separate from functional validation.
+
+## Suite layout
+
+Integration tests live in `tests/integration/`, unit tests in `tests/unit/`, shared recovery fixtures in `tests/fixtures/`. Separate GitHub workflows run each suite. System tests are reserved for later.
