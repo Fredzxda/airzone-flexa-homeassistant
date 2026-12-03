@@ -199,6 +199,6 @@ class IncidentStore:
 
 
 def create_incident_store(hass, entry_id, *, controller_id):
-    from homeassistant.helpers.storage import Store
-    return IncidentStore(Store(hass, 1, f"airzone_flexa.{entry_id}.incidents"),
+    from .verified_store import VerifiedStore
+    return IncidentStore(VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.incidents"),
                          controller_id=controller_id)

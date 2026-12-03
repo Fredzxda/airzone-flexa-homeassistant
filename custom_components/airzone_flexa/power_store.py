@@ -1,11 +1,11 @@
 """Persist the power obligation against the configured switch identity."""
 import asyncio
-from homeassistant.helpers.storage import Store
+from .verified_store import VerifiedStore
 
 
 class PowerStore:
     def __init__(self, hass, entry_id, switch_id):
-        self.store = Store(hass, 1, f"airzone_flexa.{entry_id}.power")
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.power")
         self.switch_id = switch_id
         self.lock = asyncio.Lock()
 

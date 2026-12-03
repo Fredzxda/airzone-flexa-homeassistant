@@ -43,3 +43,29 @@ A separate storage-tests job in the Integration tests workflow installs Home Ass
 ### Blocking durability findings before runtime activation
 
 Inspection of HA Core 2026.11.0 homeassistant/helpers/storage.py shows that Store defaults to atomic_writes=False, logs WriteError/SerializationError without rethrowing in _async_handle_write_data, and may defer async_save while CoreState.stopping. JSON corruption can be moved aside and returned as missing data. Therefore awaiting async_save alone is NOT sufficient proof of durability for electrical and restoration journals. Before enabling runtime, require atomic writes, fail-closed handling and independent persisted-data verification, including shutdown, I/O errors, corrupt JSON and archived evidence. Verify that pending power obligations are not silently lost. This commit covers normal disk round trips, identity checks and recovery, not those failure scenarios. Cross-store transactions and actual abrupt process termination remain untested. Source: https://github.com/home-assistant/core/blob/2026.11.0/homeassistant/helpers/storage.py
+
+## Critical storage hardening — first pass
+
+Checkpoint, power, legacy restoration and incident factory now use VerifiedStore:
+atomic HA Store writes, strict independent reads of the existing standard HA
+storage envelope (no HA cache or corruption-to-None behavior), exact JSON
+read-back after writes, refusal of shutdown-state writes, and shielding an
+in-flight commit until completion on cooperative cancellation. Invalid JSON,
+duplicate keys, invalid envelopes and I/O read failures block replay and leave
+original evidence untouched. Missing files still mean no previous journal;
+external deletion and loss of all storage cannot yet be distinguished from
+first startup. A matching prior payload after a failed idempotent write is
+sufficient evidence of persisted contents, not proof of a new write. This
+does not establish hardware power-loss durability, cross-store atomicity, or
+serialization across multiple live adapters. Runtime must prevent new power
+cycles once shutdown begins and drain active recovery before unload. Emergency
+ON restoration must remain independent of successful journal clearing.
+
+Six additional real-storage TI cover corruption preservation, HA swallowing
+an injected WriteError (including old marker retention), shutdown refusal,
+a real filesystem path error, prevention of any electrical command when
+the pending marker cannot be saved, and malformed envelopes/duplicate keys.
+Write failures are injected at the HA file writer, while actual normal writes
+and all reads use disk. Subsequent work: cancellation during disk commits,
+shutdown racing with power dispatch, clear failure after ON, multi-journal
+recovery and real process termination.

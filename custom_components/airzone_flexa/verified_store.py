@@ -1,0 +1,108 @@
+"""Critical journals: atomic HA writes with independent strict disk read-back.
+
+Do not use Store.async_load here: HA may quarantine corrupt JSON and return None.
+All access to these keys must go through the owning adapter, serialized by runtime.
+"""
+import asyncio
+import json
+from pathlib import Path
+
+from homeassistant.core import CoreState
+from homeassistant.helpers.storage import Store
+
+
+class StorageError(RuntimeError):
+    """Critical persistence could not be established."""
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("Invalid JSON constant")
+
+
+def _canonical(data):
+    return json.dumps(data, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+class VerifiedStore:
+    """Keep the standard HA storage envelope, but never trust a cached save."""
+
+    def __init__(self, hass, version, key):
+        self.hass = hass
+        self.version = version
+        self.key = key
+        self._store = Store(hass, version, key, atomic_writes=True)
+        self.path = Path(self._store.path)
+        self.lock = asyncio.Lock()
+
+    def _read_disk(self):
+        try:
+            with self.path.open(encoding="utf-8") as file:
+                envelope = json.load(file, object_pairs_hook=_unique_pairs,
+                                     parse_constant=_reject_constant)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as err:
+            raise StorageError(f"Unreadable critical journal: {self.key}") from err
+        if (not isinstance(envelope, dict)
+                or type(envelope.get("version")) is not int
+                or envelope["version"] != self.version
+                or type(envelope.get("minor_version", 1)) is not int
+                or envelope.get("minor_version", 1) != 1
+                or envelope.get("key") != self.key
+                or not isinstance(envelope.get("data"), dict)):
+            raise StorageError(f"Invalid critical journal envelope: {self.key}")
+        return envelope["data"]
+
+    async def async_load(self):
+        async with self.lock:
+            return await self.hass.async_add_executor_job(self._read_disk)
+
+    def _require_writable(self):
+        if self.hass.state in (CoreState.stopping, CoreState.final_write, CoreState.stopped):
+            raise StorageError(f"Critical journal write refused during shutdown: {self.key}")
+
+    async def _commit(self, snapshot, expected_json):
+        self._require_writable()
+        await self._store.async_save(snapshot)
+        actual = await self.hass.async_add_executor_job(self._read_disk)
+        if actual is None or _canonical(actual) != expected_json:
+            raise StorageError(f"Critical journal persistence not confirmed: {self.key}")
+        self._require_writable()
+
+    async def async_save(self, data):
+        async with self.lock:
+            self._require_writable()
+            # Never overwrite unreadable evidence, even with a valid new payload.
+            await self.hass.async_add_executor_job(self._read_disk)
+            if not isinstance(data, dict):
+                raise StorageError("Critical journal payload must be a mapping")
+            try:
+                expected_json = _canonical(data)
+                snapshot = json.loads(expected_json)
+            except (TypeError, ValueError) as err:
+                raise StorageError(f"Invalid critical journal payload: {self.key}") from err
+            # Finish an already-started disk commit before releasing the lock on
+            # cancellation. The caller still receives cancellation, never success.
+            task = asyncio.create_task(self._commit(snapshot, expected_json))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                while not task.done():
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not task.cancelled():
+                    task.exception()
+                raise

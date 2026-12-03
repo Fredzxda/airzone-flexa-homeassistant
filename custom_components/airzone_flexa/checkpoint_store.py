@@ -1,12 +1,12 @@
 """Serialized checkpoint storage. Caller must await persistence before side effects."""
 import asyncio
-from homeassistant.helpers.storage import Store
+from .verified_store import VerifiedStore
 from .recovery_checkpoint import RecoveryCheckpoint
 
 
 class CheckpointStore:
     def __init__(self, hass, entry_id, *, controller_id, switch_id, zones):
-        self.store = Store(hass, 1, f"airzone_flexa.{entry_id}.checkpoint")
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.checkpoint")
         self.identity = dict(controller_id=controller_id, switch_id=switch_id,
                              zones=tuple(zones))
         self.lock = asyncio.Lock()

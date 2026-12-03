@@ -1,12 +1,12 @@
 """Per-entry persistent settings obligation."""
 import asyncio
-from homeassistant.helpers.storage import Store
+from .verified_store import VerifiedStore
 
 
 class MaintenanceStore:
     def __init__(self, hass, entry_id):
         self.lock = asyncio.Lock()
-        self.store = Store(hass, 1, f"airzone_flexa.{entry_id}.restoration")
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.restoration")
 
     async def load(self):
         async with self.lock:

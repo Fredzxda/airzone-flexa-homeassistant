@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from dataclasses import asdict
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.util.file import WriteError
+from unittest.mock import patch
+from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
 from tests.fixtures.recovery import Bus
 from custom_components.airzone_flexa.checkpoint_store import CheckpointStore
 from custom_components.airzone_flexa.power_store import PowerStore
@@ -203,3 +206,76 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manager.suspended)
         self.assertIsNone(await self.checkpoints(self.new_hass()).load())
         self.assertEqual(await self.disk_data("checkpoint"), {"checkpoint": None})
+
+    async def test_corrupt_json_is_not_treated_as_missing_or_overwritten(self):
+        checkpoint = await self.seed_checkpoint("minimum")
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.checkpoint"
+        corrupt = b'{"version":1,"data":'
+        await asyncio.to_thread(path.write_bytes, corrupt)
+        store = self.checkpoints(self.new_hass())
+        with self.assertRaises(StorageError):
+            await store.load()
+        with self.assertRaises(StorageError):
+            await store.save(checkpoint.advance("maximum"), expected=checkpoint)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), corrupt)
+        self.assertEqual(list(path.parent.glob(path.name + ".corrupt.*")), [])
+
+    async def test_silent_ha_write_failure_detected_and_old_marker_retained(self):
+        power = self.power(self.hass)
+        await power.mark_pending(True)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=WriteError("Injected write failure")) as writer:
+            with self.assertRaises(StorageError):
+                await power.mark_pending(False)
+            writer.assert_called_once()
+        self.assertTrue(await self.power(self.new_hass()).pending())
+        self.assertEqual(await self.disk_data("power"),
+                         {"pending": True, "switch_id": self.switch_id})
+
+    async def test_shutdown_refuses_deferred_save(self):
+        power = self.power(self.hass)
+        await power.mark_pending(True)
+        for state in (CoreState.stopping, CoreState.final_write, CoreState.stopped):
+            self.hass.set_state(state)
+            with self.subTest(state=state):
+                with self.assertRaises(StorageError):
+                    await power.mark_pending(False)
+        self.assertTrue(await self.power(self.new_hass()).pending())
+
+    async def test_real_filesystem_error_is_not_empty_journal(self):
+        # A regular file where the storage directory belongs makes reads fail.
+        await asyncio.to_thread((self.directory / ".storage").write_text, "blocked")
+        power = self.power(self.hass)
+        with self.assertRaises(StorageError):
+            await power.pending()
+        with self.assertRaises(StorageError):
+            await power.mark_pending(True)
+
+    async def test_failed_pending_save_prevents_any_electrical_command(self):
+        power = self.power(self.hass)
+        await power.mark_pending(False)
+        switch = Switch()
+        manager = CommandManager(Bus())
+        controller = PowerController(manager, switch, power)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=WriteError("Injected write failure")) as writer:
+            with self.assertRaises(StorageError):
+                await controller.restart()
+            writer.assert_called_once()
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(manager.suspended)
+        self.assertEqual(controller.status, "failed")
+        self.assertFalse(await self.power(self.new_hass()).pending())
+
+    async def test_wrong_envelope_and_duplicate_keys_are_refused(self):
+        power = self.power(self.hass)
+        await power.mark_pending(True)
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.power"
+        for raw in ('{"version":1,"version":1,"key":"duplicate","data":{}}',
+                    '{"version":1,"key":"other","data":{}}',
+                    '{"version":true,"key":"airzone_flexa.entry_a.power","data":{}}'):
+            with self.subTest(raw=raw):
+                await asyncio.to_thread(path.write_text, raw)
+                with self.assertRaises(StorageError):
+                    await self.power(self.new_hass()).raw_marker()
+                self.assertEqual(await asyncio.to_thread(path.read_text), raw)
