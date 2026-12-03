@@ -86,3 +86,21 @@ must also check shutdown immediately before OFF service dispatch, and runtime
 must drain active recovery on shutdown. No guarantee of service availability
 during HA shutdown or abrupt process/power loss. The present gate is optional
 for standalone journals and mandatory on the real PowerStore path.
+
+## Cancellation during real disk commits
+
+Four real-storage integration tests hold the actual HA atomic file writer in
+its executor thread, before or after replacing the file, using bounded thread
+events. Cooperative cancellation (including repeated cancellation) must
+not release either journal lock early, allow a queued read or write to
+overtake the in-flight commit, or turn cancellation into apparent success.
+The tests also inject WriteError, verify that a queued reader sees the prior
+persisted marker on failure, and verify that cancellation of the pending
+power save cannot dispatch OFF even if the save ultimately completes. A
+subsequent successful write demonstrates lock release. Test timing is
+event-driven; the file writer and disk reads are real except for the injected
+failure. This does not simulate kill -9, OS crash, power loss, cancellation of
+the internal shielded commit task itself, or concurrent independent adapters.
+Runtime must own one adapter per key and drain outstanding commits before
+event-loop shutdown. A writer that never returns will keep the lock held;
+runtime shutdown escalation remains a separate design concern.

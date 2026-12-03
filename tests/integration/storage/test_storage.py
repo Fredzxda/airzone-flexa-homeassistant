@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event as ThreadEvent
 import unittest
 from dataclasses import asdict
 
@@ -378,3 +379,134 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
             await controller.restart()
         self.assertEqual(switch.calls, [])
         self.assertIsNone(await self.power(self.new_hass()).raw_marker())
+
+    async def cancel_disk_commit(self, *, fail=False, after_replace=False):
+        """Pause the actual HA file writer, not the async storage adapter."""
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        journal = self.power(self.hass)
+        await journal.mark_pending(False)
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = ThreadEvent()
+        calls = []
+
+        def paused_writer(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) != 1:
+                return write_utf8_file_atomic(path, *args, **kwargs)
+            if after_replace:
+                write_utf8_file_atomic(path, *args, **kwargs)
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise AssertionError("Test did not release disk writer")
+            if fail:
+                raise WriteError("Injected failure after cancellation")
+            if not after_replace:
+                return write_utf8_file_atomic(path, *args, **kwargs)
+
+        tasks = []
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=paused_writer):
+            try:
+                first = asyncio.create_task(journal.mark_pending(True))
+                tasks.append(first)
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertTrue(journal.lock.locked())
+                self.assertTrue(journal.store.lock.locked())
+                self.assertEqual(await self.disk_data("power"),
+                                 {"pending": after_replace,
+                                  "switch_id": self.switch_id})
+                first.cancel()
+                await asyncio.sleep(0)
+                first.cancel()  # A repeated cancellation must not release either lock.
+                await asyncio.sleep(0)
+                reader_entered = asyncio.Event()
+                writer_entered = asyncio.Event()
+
+                async def read_next():
+                    reader_entered.set()
+                    return await journal.pending()
+
+                async def write_next():
+                    writer_entered.set()
+                    await journal.mark_pending(False)
+
+                reader = asyncio.create_task(read_next())
+                tasks.append(reader)
+                await asyncio.wait_for(reader_entered.wait(), 2)
+                second = asyncio.create_task(write_next())
+                tasks.append(second)
+                await asyncio.wait_for(writer_entered.wait(), 2)
+                self.assertFalse(first.done())
+                self.assertFalse(reader.done())
+                self.assertFalse(second.done())
+                self.assertTrue(journal.lock.locked())
+                self.assertTrue(journal.store.lock.locked())
+                self.assertEqual(len(calls), 1)
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(first, 3)
+                # The queued read sees the actual first commit outcome, not a
+                # pending in-memory payload or the subsequent queued write.
+                self.assertEqual(await asyncio.wait_for(reader, 3), not fail)
+                await asyncio.wait_for(second, 3)
+                self.assertEqual(len(calls), 2)
+                self.assertFalse(journal.lock.locked())
+                self.assertFalse(journal.store.lock.locked())
+                self.assertFalse(await self.power(self.new_hass()).pending())
+            finally:
+                release.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_cancel_before_atomic_replace_serializes_next_operations(self):
+        await self.cancel_disk_commit()
+
+    async def test_cancel_after_atomic_replace_serializes_next_operations(self):
+        await self.cancel_disk_commit(after_replace=True)
+
+    async def test_cancel_failed_disk_commit_releases_locks_after_failure(self):
+        await self.cancel_disk_commit(fail=True)
+
+    async def test_cancel_pending_save_never_dispatches_off(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        journal = self.power(self.hass)
+        await journal.mark_pending(False)
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = ThreadEvent()
+
+        def paused_writer(path, *args, **kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise AssertionError("Test did not release pending writer")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+
+        switch = Switch()
+        manager = CommandManager(Bus())
+        controller = PowerController(manager, switch, journal)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=paused_writer):
+            task = asyncio.create_task(controller.restart())
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                self.assertTrue(controller.lock.locked())
+                self.assertTrue(journal.store.lock.locked())
+                self.assertTrue(manager.suspended)
+                self.assertEqual(switch.calls, [])
+                self.assertFalse((await self.disk_data("power"))["pending"])
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(manager.suspended)
+        self.assertEqual(controller.status, "failed")
+        self.assertFalse(controller.lock.locked())
+        self.assertFalse(journal.lock.locked())
+        self.assertFalse(journal.store.lock.locked())
+        self.assertTrue(await self.power(self.new_hass()).pending())
