@@ -1,0 +1,3 @@
+# Recovery integration tests
+
+test_integration_startup combines real DurableStartup, DurableRecovery, PowerController, CommandManager, MaintenanceExecutor, CheckpointExecutor and SwitchHealth. Only physical switch, register bus, journal/checkpoint storage, incident lookup and settle delays are simulated. Tests verify confirmed and unconfirmed ON restoration, failed live mode validation and retry, register-only continuation and interrupted preparation. Each recovery is bounded by a two-second test timeout; no physical equipment is contacted. Real Home Assistant Store adapters, runtime lifecycle and notification integration remain separate future tests.
