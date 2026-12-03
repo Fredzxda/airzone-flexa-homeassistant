@@ -4,7 +4,6 @@ from .recovery import RecoveryCoordinator, RecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
 from .restoration import restoration_writes
-from .maintenance import Failure
 from .registers import SYSTEM_MODE, MODE_MASK, ZONE_PRESENCE, ZONE_MIN, ZONE_MAX, zone_address, presence_mask
 
 
@@ -39,28 +38,20 @@ class DurableRecovery(RecoveryCoordinator):
                     raise RecoveryError("Zone limits changed")
 
     async def _restore_degraded(self, checkpoint, owner):
-        """Restore final settings only; retain unresolved electrical evidence."""
+        """Reconcile live power evidence, then resume the complete register sequence."""
         if not isinstance(self.power, PowerController) or self.power.switch_health is None:
             raise RecoveryError("Switch supervision required for degraded recovery")
         guard = self.power.switch_health
         guard.observe_switch(self.power.clock(), "unknown")
         guard.invalidate(self.power.clock())
+        marker = await self.power_journal.raw_marker()
         await self._wait(owner)
         await self._validate_live(checkpoint, owner)
-        failures = await self.executor._batch(owner, restoration_writes(checkpoint.settings))
-        if failures:
-            return failures
-        await self._validate_live(checkpoint, owner)
-        for write in restoration_writes(checkpoint.settings):
-            observed = await self._read(owner, write.address, write.presence)
-            if observed & write.mask != write.value & write.mask:
-                failures.append(Failure(write.address, write.value & write.mask,
-                                        observed & write.mask, "verification_failed"))
-        if not failures:
-            await self.store.finish_degraded(expected=checkpoint, verified=True)
-            # Do not release manual suspension if electrical evidence is unresolved.
-            # Runtime reconciliation must explicitly resolve that obligation.
-        return failures
+        await self.power_journal.mark_incoherent(expected=marker, verified=True)
+        self.manager.resume(reason="manual")
+        if checkpoint.stage == "power_started":
+            checkpoint = await self._advance(checkpoint, "power_restored")
+        return await self.registers.run(checkpoint, owner=owner)
 
     async def _advance(self, checkpoint, stage):
         next_checkpoint = checkpoint.advance(stage)
@@ -194,6 +185,7 @@ class DurableRecovery(RecoveryCoordinator):
                     if not await self.power_journal.pending():
                         raise
                     failures = await self._restore_degraded(checkpoint, owner)
+                    resolved = not failures
                     return failures
                 checkpoint = await self._advance(checkpoint, "power_restored")
             elif checkpoint.stage == "power_started":
@@ -201,7 +193,9 @@ class DurableRecovery(RecoveryCoordinator):
                     try:
                         await self.power.recover_interrupted()
                     except PowerError:
-                        return await self._restore_degraded(checkpoint, owner)
+                        failures = await self._restore_degraded(checkpoint, owner)
+                        resolved = not failures
+                        return failures
                 elif await self.power.switch.state() != "on":
                     failures = await self._restore_degraded(checkpoint, owner)
                     resolved = not failures

@@ -123,6 +123,10 @@ class PowerController:
                 self._check_reservation(authorization)
                 if await self.switch.state() != "on":
                     raise PreparationCancelled("Power switch changed before cut")
+                if hasattr(self.journal, "raw_marker"):
+                    marker = await self.journal.raw_marker()
+                    if marker is not None and (marker["pending"] or marker.get("incoherent", False)):
+                        raise PowerError("Existing electrical obligation")
                 pending = True
                 await self.journal.mark_pending(True)
                 self.status = "cutting_power"

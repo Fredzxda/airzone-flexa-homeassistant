@@ -175,10 +175,21 @@ class DegradedRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError("Unexpected electrical command")
         recovery.power = PowerController(self.manager, UnknownSwitch(), self.journal,
             switch_health=self.guard, clock=lambda: 30, sleep=recovery.sleep)
-        async def finish(*, expected, verified):
-            assert verified is True and self.store.current == expected
-            self.store.current = None
-        self.store.finish_degraded = finish
+        self.journal.incoherent = False
+        async def raw_marker():
+            return {"pending": self.journal.flag, "incoherent": self.journal.incoherent, "switch_id": "s"}
+        async def mark_incoherent(*, expected, verified):
+            assert verified is True and expected == await raw_marker()
+            self.journal.flag = False
+            self.journal.incoherent = True
+        self.journal.raw_marker = raw_marker
+        self.journal.mark_incoherent = mark_incoherent
+        self.writes = []
+        original_write = self.bus.write
+        async def write(address, value):
+            self.writes.append((address, value))
+            await original_write(address, value)
+        self.bus.write = write
         self.bus.words[259] = 180
         return recovery
 
@@ -210,5 +221,8 @@ class DegradedRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await recovery.resume(), [])
         self.assertEqual(self.bus.words[259], 220)
         self.assertIsNone(self.store.current)
-        self.assertTrue(self.journal.flag)
-        self.assertTrue(self.manager.suspended)
+        self.assertFalse(self.journal.flag)
+        self.assertTrue(self.journal.incoherent)
+        self.assertFalse(self.manager.suspended)
+        self.assertIn((259, 300), self.writes)
+        self.assertFalse(self.guard.can_restart(30))

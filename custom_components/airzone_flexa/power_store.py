@@ -18,6 +18,8 @@ class PowerStore:
         if data["pending"] and (not isinstance(data["switch_id"], str)
                                 or not data["switch_id"].startswith("switch.")):
             raise ValueError("Invalid pending switch identity")
+        if "incoherent" in data and (type(data["incoherent"]) is not bool or (data["incoherent"] and data["pending"])):
+            raise ValueError("Invalid electrical state")
         return dict(data)
 
     async def raw_marker(self):
@@ -38,8 +40,10 @@ class PowerStore:
             raise ValueError("Invalid power marker")
         async with self.lock:
             data = await self._load()
-            if data is not None and data["pending"] and data["switch_id"] != self.switch_id:
+            if data is not None and (data["pending"] or data.get("incoherent", False)) and data["switch_id"] != self.switch_id:
                 raise RuntimeError("Pending power obligation belongs to another switch")
+            if pending and data is not None and data.get("incoherent", False):
+                raise RuntimeError("Electrical incoherence must be resolved before a new cut")
             await self.store.async_save({"pending": pending, "switch_id": self.switch_id})
 
     async def retire_mismatch(self, *, expected, verified=False):
@@ -48,4 +52,22 @@ class PowerStore:
         async with self.lock:
             if await self._load() != expected or expected["switch_id"] == self.switch_id:
                 raise RuntimeError("Power obligation changed")
+            await self.store.async_save({"pending": False, "switch_id": self.switch_id})
+
+    async def mark_incoherent(self, *, expected, verified=False):
+        if verified is not True:
+            raise ValueError("Live controller verification required")
+        async with self.lock:
+            current = await self._load()
+            if current != expected or (current is not None and current["switch_id"] != self.switch_id):
+                raise RuntimeError("Electrical evidence changed")
+            await self.store.async_save({"pending": False, "incoherent": True,
+                                         "switch_id": self.switch_id})
+
+    async def clear_incoherent(self, *, expected, verified=False):
+        if verified is not True or expected is None or expected.get("incoherent") is not True:
+            raise ValueError("Verified switch recovery required")
+        async with self.lock:
+            if await self._load() != expected or expected["switch_id"] != self.switch_id:
+                raise RuntimeError("Electrical evidence changed")
             await self.store.async_save({"pending": False, "switch_id": self.switch_id})
