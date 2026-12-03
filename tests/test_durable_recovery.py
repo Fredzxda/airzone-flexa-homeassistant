@@ -1,4 +1,5 @@
 import unittest
+import asyncio
 from custom_components.airzone_flexa.command_manager import CommandManager
 from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
 from custom_components.airzone_flexa.durable_recovery import DurableRecovery
@@ -218,7 +219,7 @@ class DegradedRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.manager.suspend(reason="manual")
             raise PowerError("Unconfirmed power restoration")
         recovery.power.recover_interrupted = failed
-        self.assertEqual(await recovery.resume(), [])
+        self.assertEqual(await asyncio.wait_for(recovery.resume(), 2), [])
         self.assertEqual(self.bus.words[259], 220)
         self.assertIsNone(self.store.current)
         self.assertFalse(self.journal.flag)
@@ -226,3 +227,20 @@ class DegradedRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.suspended)
         self.assertIn((259, 300), self.writes)
         self.assertFalse(self.guard.can_restart(30))
+
+    async def test_failed_live_validation_keeps_electrical_protection(self):
+        from custom_components.airzone_flexa.power import PowerError
+        recovery = self.setup_degraded("power_started")
+        self.journal.flag = True
+        self.bus.words[0] = 1
+        async def failed():
+            self.manager.suspend(reason="manual")
+            raise PowerError("Unconfirmed power restoration")
+        recovery.power.recover_interrupted = failed
+        with self.assertRaises(RecoveryError):
+            await asyncio.wait_for(recovery.resume(), 2)
+        self.assertTrue(self.journal.flag)
+        self.assertFalse(self.journal.incoherent)
+        self.assertIn("manual", self.manager.suspension_reasons)
+        self.assertIsNotNone(self.store.current)
+        self.assertEqual(self.writes, [])

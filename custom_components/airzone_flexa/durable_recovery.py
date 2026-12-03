@@ -45,10 +45,18 @@ class DurableRecovery(RecoveryCoordinator):
         guard.observe_switch(self.power.clock(), "unknown")
         guard.invalidate(self.power.clock())
         marker = await self.power_journal.raw_marker()
-        await self._wait(owner)
-        await self._validate_live(checkpoint, owner)
-        await self.power_journal.mark_incoherent(expected=marker, verified=True)
+        # Maintenance ownership continues to block ordinary callers.
+        # The electrical operation has returned; allow only owned Modbus checks.
+        was_manual = "manual" in self.manager.suspension_reasons
         self.manager.resume(reason="manual")
+        try:
+            await self._wait(owner)
+            await self._validate_live(checkpoint, owner)
+            await self.power_journal.mark_incoherent(expected=marker, verified=True)
+        except BaseException:
+            if was_manual:
+                self.manager.suspend(reason="manual")
+            raise
         if checkpoint.stage == "power_started":
             checkpoint = await self._advance(checkpoint, "power_restored")
         return await self.registers.run(checkpoint, owner=owner)

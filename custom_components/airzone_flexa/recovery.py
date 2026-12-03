@@ -43,6 +43,7 @@ class RecoveryCoordinator:
                 except RecoveryError:
                     pass
                 await self.sleep(5)
+                await asyncio.sleep(0)  # Yield even with an injected nonblocking sleep.
 
     async def snapshot(self, owner):
         settings = []
