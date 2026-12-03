@@ -4,7 +4,7 @@ import json
 import unittest
 from types import SimpleNamespace
 from tests.fixtures.recovery import Bus, Store
-from custom_components.airzone_flexa.command_manager import CommandManager
+from custom_components.airzone_flexa.command_manager import CommandManager, TransportError
 from custom_components.airzone_flexa.maintenance import MaintenanceExecutor
 from custom_components.airzone_flexa.durable_recovery import DurableRecovery
 from custom_components.airzone_flexa.durable_startup import DurableStartup
@@ -368,3 +368,190 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state"):
             with self.subTest(stage=stage):
                 await self.interrupt_partial_write(stage, before_readback=True)
+
+    def setup_live_restore(self):
+        # The maximum-temperature stage has completed; targets still need
+        # restoration. Both Tactos are present and power is already restored.
+        self.setup_system(stage="restore_target", pending=False, confirms=True)
+        self.settings = (ZoneSettings(1, 180, 300, 220, 1),
+                         ZoneSettings(2, 190, 290, 235, 4))
+        self.bus.words.update({9: 3, 256: 6, 259: 300,
+                               512: 5, 513: 190, 514: 290, 515: 290})
+        self.checkpoints.current = RecoveryCheckpoint("c", self.journal.switch_id,
+            4, self.settings, "restore_target")
+        self.recovery.zones = (1, 2)
+        self.recovery.mask = 3
+        self.original_checkpoint = self.checkpoints.current
+        self.write_attempts = []
+        self.original_write = self.bus.write
+        self.original_read = self.bus.read
+
+    async def record_write(self, address, value):
+        self.write_attempts.append((address, value))
+        await self.original_write(address, value)
+
+    def assert_live_restored(self):
+        self.assertIsNone(self.checkpoints.current)
+        self.assertFalse(self.manager.suspended)
+        self.assertIsNone(self.manager.maintenance_owner)
+        self.assertEqual(self.manager.pending, 0)
+        self.assertFalse(self.manager.active_writes)
+        self.assertFalse(self.manager.lock.locked())
+        self.assertEqual(self.switch.calls, [])
+        self.assertFalse(self.journal.marker["pending"])
+        for zone in self.settings:
+            base = 256 * zone.zone
+            self.assertEqual(self.bus.words[base + 3], zone.target)
+            self.assertEqual(self.bus.words[base] & 5, zone.state & 5)
+            self.assertEqual(self.bus.words[base + 1], zone.minimum)
+            self.assertEqual(self.bus.words[base + 2], zone.maximum)
+        self.assertEqual(self.bus.words[256] & 2, 2)
+
+    async def assert_live_blocked(self, stage="restore_target"):
+        saved = self.checkpoints.current
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved.stage, stage)
+        self.assertEqual(saved.recovery_id, self.original_checkpoint.recovery_id)
+        self.assertEqual(saved.settings, self.original_checkpoint.settings)
+        self.assertTrue(self.manager.suspended)
+        self.assertIsNone(self.manager.maintenance_owner)
+        self.assertEqual(self.manager.pending, 0)
+        self.assertFalse(self.manager.active_writes)
+        self.assertFalse(self.manager.lock.locked())
+        self.assertEqual(self.switch.calls, [])
+        self.assertFalse(self.journal.marker["pending"])
+        result = await self.manager.execute(515, value=250, max_attempts=1)
+        self.assertEqual(result.status, "suspended")
+        with self.assertRaises(PowerError):
+            await self.power.restart()
+        self.assertEqual(self.switch.calls, [])
+
+    async def test_applied_write_response_lost(self):
+        self.setup_live_restore()
+        faults = []
+        async def write(address, value):
+            await self.record_write(address, value)
+            if address == 515 and not faults:
+                faults.append(address)
+                raise TransportError("Write applied; response lost")
+        self.bus.write = write
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        self.assertEqual(faults, [515])
+        self.assertEqual(self.write_attempts.count((515, 235)), 1)
+        self.assertEqual(self.delays.count(5), 1)
+        self.assert_live_restored()
+
+    async def test_readback_temporarily_unavailable(self):
+        self.setup_live_restore()
+        faults = []
+        self.bus.write = self.record_write
+        async def read(address):
+            if address == 515 and (515, 235) in self.write_attempts and not faults:
+                faults.append(address)
+                raise TransportError("Read-back unavailable")
+            return await self.original_read(address)
+        self.bus.read = read
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        self.assertEqual(faults, [515])
+        self.assertEqual(self.write_attempts.count((515, 235)), 1)
+        self.assertEqual(self.delays.count(5), 1)
+        self.assert_live_restored()
+
+    async def test_tacto_returns_during_batch_retry(self):
+        self.setup_live_restore()
+        absence_reads = []
+        async def write(address, value):
+            if address == 515:
+                self.assertEqual(self.bus.words[9] & 2, 2)
+            await self.record_write(address, value)
+            if address == 259:
+                self.bus.words[9] = 1
+        async def read(address):
+            if address == 9 and self.bus.words[9] == 1:
+                absence_reads.append(address)
+            return await self.original_read(address)
+        async def sleep(seconds):
+            self.delays.append(seconds)
+            if seconds == 5:
+                self.assertEqual(self.bus.words[515], 290)
+                self.bus.words[9] = 3
+            await asyncio.sleep(0)
+        self.bus.write, self.bus.read = write, read
+        self.recovery.executor.sleep = sleep
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        self.assertTrue(absence_reads)
+        self.assertEqual(self.write_attempts.count((515, 235)), 1)
+        self.assertEqual(self.delays.count(5), 1)
+        self.assert_live_restored()
+
+    async def test_write_retries_exhausted_then_explicit_retry(self):
+        self.setup_live_restore()
+        attempts = []
+        async def write(address, value):
+            if address == 515:
+                attempts.append(value)
+                raise TransportError("Write not applied")
+            await self.record_write(address, value)
+        self.bus.write = write
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2),
+                         "settings_recovery_required")
+        self.assertEqual(attempts, [235] * 3)
+        self.assertEqual(self.delays.count(5), 2)
+        self.assertEqual(self.bus.words[259], 220)
+        self.assertEqual(self.bus.words[515], 290)
+        await self.assert_live_blocked()
+        self.bus.write = self.record_write
+        manager = self.manager
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertIs(self.manager, manager)
+        self.assertEqual(self.write_attempts.count((259, 220)), 1)
+        self.assertEqual(self.write_attempts.count((515, 235)), 1)
+        self.assert_live_restored()
+
+    async def test_tacto_stays_absent_then_explicit_retry(self):
+        self.setup_live_restore()
+        absence_reads = []
+        async def write(address, value):
+            self.assertNotEqual(address, 515)
+            await self.record_write(address, value)
+            if address == 259:
+                self.bus.words[9] = 1
+        async def read(address):
+            if address == 9 and self.bus.words[9] == 1:
+                absence_reads.append(address)
+            return await self.original_read(address)
+        self.bus.write, self.bus.read = write, read
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2),
+                         "settings_recovery_required")
+        self.assertEqual(len(absence_reads), 3)
+        self.assertEqual(self.delays.count(5), 2)
+        self.assertEqual(self.bus.words[515], 290)
+        await self.assert_live_blocked()
+        self.bus.words[9] = 3
+        self.bus.write = self.record_write
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertEqual(self.write_attempts.count((259, 220)), 1)
+        self.assertEqual(self.write_attempts.count((515, 235)), 1)
+        self.assert_live_restored()
+
+    async def test_final_verification_failure_then_read_only_retry(self):
+        self.setup_live_restore()
+        faults = []
+        self.bus.write = self.record_write
+        async def read(address):
+            checkpoint = self.checkpoints.current
+            if (checkpoint is not None and checkpoint.stage == "verify"
+                    and address == 515 and not faults):
+                faults.append(address)
+                raise TransportError("Final verification unavailable")
+            return await self.original_read(address)
+        self.bus.read = read
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2),
+                         "settings_recovery_required")
+        self.assertEqual(faults, [515])
+        self.assertEqual(self.bus.words[515], 235)
+        await self.assert_live_blocked(stage="verify")
+        writes_before = list(self.write_attempts)
+        self.assertEqual(await asyncio.wait_for(self.startup.retry(), 2), "normal")
+        self.assertEqual(self.write_attempts, writes_before)
+        self.assert_live_restored()
