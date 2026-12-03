@@ -1,0 +1,5 @@
+# Persistent switch reconciliation
+
+Call SwitchReconciliation.step from the runtime after passive probes. Hold durable incoherence independently of normal switch readiness. Require stable ON, two fresh confirmed probes, no maintenance or suspension, and a trusted callback verifying no other recovery obligations. The callback excludes the incoherence marker itself. Clear the marker before releasing the guard and emitting recovery. Recheck switch revision and freshness after storage; if changed, re-persist incoherence. No additional Modbus requests.
+
+Runtime must load the hold before enabling ordinary power authorization or notification evaluation, serialize recovery and repair mutations with this coordinator, and handle storage errors without enabling cuts. A crash between clear and re-persist remains possible; startup must require fresh switch evidence regardless of marker. Notification deduplication across restart, real storage tests, and runtime wiring remain pending.

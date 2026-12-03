@@ -24,6 +24,7 @@ class SwitchHealth:
         self.clear = False
         self.switch_revision = 0
         self.power_operation = False
+        self.persisted_incoherence = False
 
     def _time(self, now):
         if not math.isfinite(now) or (self.last_time is not None and now < self.last_time):
@@ -101,11 +102,25 @@ class SwitchHealth:
         self.switch_revision += 1
         self.observe_switch(now, state)
 
-    def ready(self, now):
-        return bool(self.configured and not self.power_operation and self.clear and self.state == "on"
+    def evidence_ready(self, now):
+        return bool(self.configured and not self.power_operation and self.state == "on"
                     and self.on_since is not None and now - self.on_since >= self.stable_after
                     and self.last_probe is not None and 0 <= now - self.last_probe <= self.max_sample_gap
                     and self.good_reads >= self.recovery_reads)
+
+    def ready(self, now):
+        return self.clear and not self.persisted_incoherence and self.evidence_ready(now)
+
+    def hold_incoherence(self, now):
+        self._time(now)
+        self.persisted_incoherence = True
+        self.degraded = True
+        self.clear = False
+
+    def release_incoherence(self, now):
+        self._time(now)
+        self.persisted_incoherence = False
+        self._evaluate(now)
 
     def can_restart(self, now):
         return not self.degraded and self.ready(now)

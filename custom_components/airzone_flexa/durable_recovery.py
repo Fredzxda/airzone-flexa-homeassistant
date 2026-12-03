@@ -53,6 +53,7 @@ class DurableRecovery(RecoveryCoordinator):
             await self._wait(owner)
             await self._validate_live(checkpoint, owner)
             await self.power_journal.mark_incoherent(expected=marker, verified=True)
+            guard.hold_incoherence(self.power.clock())
         except BaseException:
             if was_manual:
                 self.manager.suspend(reason="manual")

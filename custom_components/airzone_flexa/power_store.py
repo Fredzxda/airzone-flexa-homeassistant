@@ -15,7 +15,7 @@ class PowerStore:
             return None
         if type(data["pending"]) is not bool:
             raise ValueError("Invalid power journal")
-        if data["pending"] and (not isinstance(data["switch_id"], str)
+        if (data["pending"] or data.get("incoherent", False)) and (not isinstance(data["switch_id"], str)
                                 or not data["switch_id"].startswith("switch.")):
             raise ValueError("Invalid pending switch identity")
         if "incoherent" in data and (type(data["incoherent"]) is not bool or (data["incoherent"] and data["pending"])):
@@ -42,7 +42,7 @@ class PowerStore:
             data = await self._load()
             if data is not None and (data["pending"] or data.get("incoherent", False)) and data["switch_id"] != self.switch_id:
                 raise RuntimeError("Pending power obligation belongs to another switch")
-            if pending and data is not None and data.get("incoherent", False):
+            if data is not None and data.get("incoherent", False):
                 raise RuntimeError("Electrical incoherence must be resolved before a new cut")
             await self.store.async_save({"pending": pending, "switch_id": self.switch_id})
 
