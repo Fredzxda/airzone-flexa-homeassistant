@@ -4,7 +4,11 @@ from .power import PowerError
 
 
 class SwitchRepair:
-    def __init__(self, manager, incidents, journal, switch, verify_controller, *, timeout=15):
+    def __init__(self, manager, incidents, journal, switch, verify_controller, *, timeout=15, poll_interval=.25, sleep=asyncio.sleep):
+        if timeout <= 0 or poll_interval <= 0:
+            raise ValueError("Invalid confirmation timing")
+        self.poll_interval = poll_interval
+        self.sleep = sleep
         self.manager = manager
         self.incidents = incidents
         self.journal = journal
@@ -20,7 +24,13 @@ class SwitchRepair:
             if incident.reason != "switch_changed" or await self.incidents.current_incident() != incident:
                 raise PowerError("Stale switch incident")
             marker = await self.journal.raw_marker()
-            if marker is None or marker["pending"] is not True or marker["switch_id"] == self.journal.switch_id:
+            retired = marker == {"pending": False, "switch_id": self.journal.switch_id}
+            if retired:
+                archived = await self.incidents.archived_power(incident)
+                if (archived is None or archived.get("pending") is not True
+                        or archived.get("switch_id") == self.journal.switch_id):
+                    raise PowerError("No archived mismatched power marker")
+            elif marker is None or marker["pending"] is not True or marker["switch_id"] == self.journal.switch_id:
                 raise PowerError("No mismatched pending power marker")
             if action == "use_new_switch":
                 if (self.switch is None or approved_switch != self.journal.switch_id
@@ -29,21 +39,30 @@ class SwitchRepair:
             elif action != "power_restored_manually" or approved_switch is not None:
                 raise PowerError("Invalid power repair action")
             await self.incidents.archive(incident)
-            await self.incidents.archive_power(incident, marker)
+            if not retired:
+                await self.incidents.archive_power(incident, marker)
             if (owner is not self.manager.repair_owner
                     or await self.incidents.current_incident() != incident
                     or await self.journal.raw_marker() != marker):
                 raise PowerError("Power repair authorization changed")
-            async with asyncio.timeout(self.timeout):
-                if action == "use_new_switch":
-                    if await self.switch.state() != "on":
-                        await self.switch.set_power(True)
-                    if await self.switch.state() != "on":
-                        raise PowerError("New switch not confirmed on")
-                if await self.verify_controller(owner) is not True:
-                    raise PowerError("Controller power or identity unconfirmed")
+            try:
+                async with asyncio.timeout(self.timeout):
+                    if action == "use_new_switch":
+                        if await self.switch.state() != "on":
+                            if retired:
+                                raise PowerError("Previously restored switch is no longer on")
+                            await self.switch.set_power(True)
+                        while await self.switch.state() != "on":
+                            await self.sleep(self.poll_interval)
+                    if await self.verify_controller(owner) is not True:
+                        raise PowerError("Controller power or identity unconfirmed")
+            except TimeoutError as exc:
+                raise PowerError("Power confirmation timed out") from exc
             if (owner is not self.manager.repair_owner
                     or await self.incidents.current_incident() != incident):
                 raise PowerError("Power repair authorization changed")
-            await self.journal.retire_mismatch(expected=marker, verified=True)
+            if await self.journal.raw_marker() != marker:
+                raise PowerError("Power marker changed during verification")
+            if not retired:
+                await self.journal.retire_mismatch(expected=marker, verified=True)
             return True

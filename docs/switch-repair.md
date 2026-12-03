@@ -2,7 +2,7 @@
 
 An active switch_changed incident must contain the exact original power_marker in its evidence. Explicit confirmation and exclusive repair ownership are required. Archive before any switch command. A newly approved switch may only be turned on, never off. Manual restoration issues no switch command. A trusted controller verification callback must confirm communication and identity before compare-and-swap retirement. Ordinary marker writes cannot overwrite a mismatched pending marker.
 
-The incident remains open. Checkpoint identity reconciliation, retry after marker retirement, and transition to settings repair or final closure are not yet implemented. Switch state confirmation currently uses immediate readback after the blocking service; delayed state updates may require retry. The callback and cross-store serialization must be wired by runtime. No periodic traffic is added.
+The incident remains open. Checkpoint identity reconciliation and transition to settings repair or final closure are not yet implemented. Switch state is polled every 250 ms within the 15-second confirmation budget, with at most one turn-on command per attempt. After marker retirement, an explicit retry requires matching archived incident evidence and a fresh controller verification; it never sends a switch command. A retired marker with a different configured identity is refused. This is not an automatic startup resume; the runtime must serialize configuration and journal changes and handle incident transitions. The callback and cross-store serialization must be wired by runtime. No periodic traffic is added.
 
 ## Test strategy
 

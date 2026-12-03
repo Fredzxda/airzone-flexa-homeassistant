@@ -170,6 +170,18 @@ class IncidentStore:
             evidence[incident.incident_id] = marker
             await self.storage.async_save(data)
 
+    async def archived_power(self, incident):
+        async with self.lock:
+            data = await self._load()
+            record = self._require(data, incident)
+            marker = data.get("power_evidence", {}).get(incident.incident_id)
+            if marker is None:
+                return None
+            if (incident.reason != "switch_changed" or record not in data["archives"]
+                    or marker != record["evidence"].get("power_marker")):
+                raise ValueError("Invalid archived power evidence")
+            return clone(marker)
+
     async def clear(self, incident, *, verified=False):
         if verified is not True:
             raise ValueError("Verified resolution required")
