@@ -82,3 +82,17 @@ class CheckpointStore:
             if current.switch_id is None or current.stage not in ("prepared", "power_started"):
                 raise ValueError("Not an unstarted automatic recovery")
             await self.store.async_save({"checkpoint": None})
+
+    async def finish_degraded(self, *, expected, verified=False):
+        """Clear settings obligation only after final settings are verified."""
+        if verified is not True:
+            raise ValueError("Verified settings required")
+        async with self.lock:
+            data = await self.store.async_load()
+            current = None if data is None or data == {"checkpoint": None} else (
+                RecoveryCheckpoint.restore(data["checkpoint"], **self.identity))
+            if current is None or current != expected:
+                raise RuntimeError("Checkpoint changed")
+            if current.switch_id is None or current.stage == "prepared":
+                raise ValueError("Electrical preparation not completed")
+            await self.store.async_save({"checkpoint": None})

@@ -156,3 +156,59 @@ class CancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.store.current)
         self.assertTrue(self.manager.suspended)
         self.assertEqual(self.switch.calls, [])
+
+
+class DegradedRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    setup_recovery = DurableTests.setup_recovery
+
+    def setup_degraded(self, stage="minimum"):
+        from custom_components.airzone_flexa.power import PowerController
+        from custom_components.airzone_flexa.switch_health import SwitchHealth
+        recovery = self.setup_recovery(stage)
+        self.guard = SwitchHealth(configured=True)
+        self.guard.observe_switch(0, "unknown")
+        self.journal = self.power
+        class UnknownSwitch:
+            async def state(self):
+                return "unknown"
+            async def set_power(self, enabled):
+                raise AssertionError("Unexpected electrical command")
+        recovery.power = PowerController(self.manager, UnknownSwitch(), self.journal,
+            switch_health=self.guard, clock=lambda: 30, sleep=recovery.sleep)
+        async def finish(*, expected, verified):
+            assert verified is True and self.store.current == expected
+            self.store.current = None
+        self.store.finish_degraded = finish
+        self.bus.words[259] = 180
+        return recovery
+
+    async def test_restore_final_settings_unknown_switch(self):
+        recovery = self.setup_degraded()
+        self.assertEqual(await recovery.resume(), [])
+        self.assertEqual(self.bus.words[259], 220)
+        self.assertIsNone(self.store.current)
+        self.assertFalse(self.manager.suspended)
+        self.assertFalse(self.guard.can_restart(30))
+
+    async def test_degraded_changed_mode_preserves_checkpoint(self):
+        recovery = self.setup_degraded()
+        self.bus.words[0] = 1
+        with self.assertRaises(RecoveryError):
+            await recovery.resume()
+        self.assertIsNotNone(self.store.current)
+        self.assertEqual(self.bus.words[259], 180)
+        self.assertTrue(self.manager.suspended)
+
+    async def test_pending_electrical_evidence_retained(self):
+        from custom_components.airzone_flexa.power import PowerError
+        recovery = self.setup_degraded("power_started")
+        self.journal.flag = True
+        async def failed():
+            self.manager.suspend(reason="manual")
+            raise PowerError("Unconfirmed power restoration")
+        recovery.power.recover_interrupted = failed
+        self.assertEqual(await recovery.resume(), [])
+        self.assertEqual(self.bus.words[259], 220)
+        self.assertIsNone(self.store.current)
+        self.assertTrue(self.journal.flag)
+        self.assertTrue(self.manager.suspended)

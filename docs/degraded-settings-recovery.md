@@ -1,0 +1,5 @@
+# Degraded settings recovery
+
+With a supervised real PowerController, unconfirmed switch state can permit final-settings-only restoration. Validate configured presence, mode and limits, restore target and state masks, validate and read back before CAS clearing the settings checkpoint. Do not replay temporary minimum/maximum stages in this path. No new cut. Switch evidence is invalidated.
+
+If an electrical marker remains pending after a failed restoration, preserve it and keep command suspension. The returned empty failure list describes settings only, not electrical completion. Runtime must distinguish these outcomes and reconcile the electrical marker independently before ordinary commands resume. If no marker remains, maintenance can resolve after verified settings even with an unknown switch. Tests use simulated storage and bus; runtime and real HA storage tests remain pending.

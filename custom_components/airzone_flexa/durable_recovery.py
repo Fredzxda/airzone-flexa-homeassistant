@@ -1,9 +1,10 @@
 """Coordinate durable full recovery and startup continuation."""
-from .power import PowerController, PreparationCancelled
+from .power import PowerController, PreparationCancelled, PowerError
 from .recovery import RecoveryCoordinator, RecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
 from .restoration import restoration_writes
+from .maintenance import Failure
 from .registers import SYSTEM_MODE, MODE_MASK, ZONE_PRESENCE, ZONE_MIN, ZONE_MAX, zone_address, presence_mask
 
 
@@ -20,8 +21,13 @@ class DurableRecovery(RecoveryCoordinator):
         self.registers = CheckpointExecutor(executor, store, self.validate)
 
     async def validate(self, checkpoint, owner):
-        if await self.power_journal.pending() or (self.power is not None and await self.power.switch.state() != "on"):
+        if await self.power_journal.pending():
             raise RecoveryError("Power not confirmed")
+        await self._validate_live(checkpoint, owner)
+
+    async def _validate_live(self, checkpoint, owner):
+        if owner is None or owner is not self.manager.maintenance_owner:
+            raise RecoveryError("Exclusive maintenance required")
         if await self._read(owner, ZONE_PRESENCE) & self.mask != self.mask:
             raise RecoveryError("Missing zones")
         if await self._read(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
@@ -31,6 +37,30 @@ class DurableRecovery(RecoveryCoordinator):
                 if await self._read(owner, zone_address(zone.zone, offset),
                                     presence_mask((zone.zone,))) != expected:
                     raise RecoveryError("Zone limits changed")
+
+    async def _restore_degraded(self, checkpoint, owner):
+        """Restore final settings only; retain unresolved electrical evidence."""
+        if not isinstance(self.power, PowerController) or self.power.switch_health is None:
+            raise RecoveryError("Switch supervision required for degraded recovery")
+        guard = self.power.switch_health
+        guard.observe_switch(self.power.clock(), "unknown")
+        guard.invalidate(self.power.clock())
+        await self._wait(owner)
+        await self._validate_live(checkpoint, owner)
+        failures = await self.executor._batch(owner, restoration_writes(checkpoint.settings))
+        if failures:
+            return failures
+        await self._validate_live(checkpoint, owner)
+        for write in restoration_writes(checkpoint.settings):
+            observed = await self._read(owner, write.address, write.presence)
+            if observed & write.mask != write.value & write.mask:
+                failures.append(Failure(write.address, write.value & write.mask,
+                                        observed & write.mask, "verification_failed"))
+        if not failures:
+            await self.store.finish_degraded(expected=checkpoint, verified=True)
+            # Do not release manual suspension if electrical evidence is unresolved.
+            # Runtime reconciliation must explicitly resolve that obligation.
+        return failures
 
     async def _advance(self, checkpoint, stage):
         next_checkpoint = checkpoint.advance(stage)
@@ -153,20 +183,37 @@ class DurableRecovery(RecoveryCoordinator):
                         raise PreparationCancelled("Operating mode changed before cut")
                     raise RecoveryError("Operating mode changed")
                 checkpoint = await self._advance(checkpoint, "power_started")
-                if reservation is not None:
-                    await self.power.restart(owner=owner, reservation=reservation)
-                else:
-                    await self.power.restart(owner=owner)
+                try:
+                    if reservation is not None:
+                        await self.power.restart(owner=owner, reservation=reservation)
+                    else:
+                        await self.power.restart(owner=owner)
+                except PreparationCancelled:
+                    raise
+                except PowerError:
+                    if not await self.power_journal.pending():
+                        raise
+                    failures = await self._restore_degraded(checkpoint, owner)
+                    return failures
                 checkpoint = await self._advance(checkpoint, "power_restored")
             elif checkpoint.stage == "power_started":
                 if pending:
-                    await self.power.recover_interrupted()
+                    try:
+                        await self.power.recover_interrupted()
+                    except PowerError:
+                        return await self._restore_degraded(checkpoint, owner)
                 elif await self.power.switch.state() != "on":
-                    raise RecoveryError("Ambiguous power interruption")
+                    failures = await self._restore_degraded(checkpoint, owner)
+                    resolved = not failures
+                    return failures
                 # No second cut, even if the previous cut cannot be proven.
                 checkpoint = await self._advance(checkpoint, "power_restored")
             elif pending:
                 raise RecoveryError("Unexpected pending power obligation")
+            elif isinstance(self.power, PowerController) and await self.power.switch.state() != "on":
+                failures = await self._restore_degraded(checkpoint, owner)
+                resolved = not failures
+                return failures
             await self._wait(owner)
             failures = await self.registers.run(checkpoint, owner=owner)
             resolved = not failures
