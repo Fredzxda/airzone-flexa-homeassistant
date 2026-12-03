@@ -62,7 +62,15 @@ class PowerController:
                 continue
         raise PowerError("Power restoration not confirmed")
 
+    def _require_new_cut_allowed(self):
+        # The production journal checks HA lifecycle synchronously. The
+        # protocol also supports standalone test journals without HA.
+        gate = getattr(self.journal, "require_new_cut_allowed", None)
+        if gate is not None:
+            gate()
+
     def require_restart_allowed(self):
+        self._require_new_cut_allowed()
         if self.switch_health is not None and not self.switch_health.can_restart(self.clock()):
             raise PowerError("New power cycle inhibited by switch supervision")
 
@@ -109,6 +117,7 @@ class PowerController:
                     raise PowerError("Invalid or consumed power authorization")
             self._reservation = None
             self._check_reservation(authorization)
+            self._require_new_cut_allowed()
             async with asyncio.timeout(self.confirmation_timeout):
                 if await self.switch.state() != "on":
                     raise PreparationCancelled("Power switch must initially be on")
@@ -127,6 +136,7 @@ class PowerController:
                     marker = await self.journal.raw_marker()
                     if marker is not None and (marker["pending"] or marker.get("incoherent", False)):
                         raise PowerError("Existing electrical obligation")
+                self._require_new_cut_allowed()
                 pending = True
                 await self.journal.mark_pending(True)
                 self.status = "cutting_power"
@@ -135,6 +145,9 @@ class PowerController:
                     if await self.switch.state() != "on":
                         raise PreparationCancelled("Power switch changed before cut")
                     self._check_reservation(authorization)
+                    # No await between this lifecycle check and OFF dispatch.
+                    # Never apply this gate to emergency ON restoration.
+                    self._require_new_cut_allowed()
                     duration = self.clock() - (authorization[1] - 30)
                     self.preparation_count += 1
                     self.preparation_total += duration

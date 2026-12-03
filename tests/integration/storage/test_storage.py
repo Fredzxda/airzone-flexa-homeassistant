@@ -279,3 +279,102 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(StorageError):
                     await self.power(self.new_hass()).raw_marker()
                 self.assertEqual(await asyncio.to_thread(path.read_text), raw)
+
+    async def test_shutdown_after_pending_save_blocks_off_dispatch(self):
+        journal = self.power(self.hass)
+        await journal.mark_pending(False)
+        hass = self.hass
+        class ShutdownSwitch(Switch):
+            async def state(self):
+                if await journal.pending():
+                    hass.set_state(CoreState.stopping)
+                return "on"
+        switch = ShutdownSwitch()
+        manager = CommandManager(Bus())
+        controller = PowerController(manager, switch, journal)
+        with self.assertRaises(StorageError):
+            await controller.restart()
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(manager.suspended)
+        self.assertFalse(controller.lock.locked())
+        self.assertTrue(await self.power(self.new_hass()).pending())
+
+    async def test_shutdown_after_off_still_restores_power(self):
+        journal = self.power(self.hass)
+        hass = self.hass
+        class CyclingSwitch:
+            def __init__(self):
+                self.calls = []
+                self.enabled = True
+            async def state(self):
+                return "on" if self.enabled else "off"
+            async def set_power(self, enabled):
+                self.calls.append(enabled)
+                self.enabled = enabled
+        switch = CyclingSwitch()
+        manager = CommandManager(Bus())
+        async def sleep(seconds):
+            self.assertEqual(seconds, 5)
+            self.assertFalse(switch.enabled)
+            self.assertTrue(await journal.pending())
+            hass.set_state(CoreState.stopping)
+        controller = PowerController(manager, switch, journal, sleep=sleep)
+        with self.assertRaises(StorageError):
+            await controller.restart()
+        self.assertEqual(switch.calls, [False, True])
+        self.assertTrue(switch.enabled)
+        self.assertTrue(manager.suspended)
+        self.assertTrue(await self.power(self.new_hass()).pending())
+
+    async def test_failed_clear_after_on_recovers_without_second_cut(self):
+        journal = self.power(self.hass)
+        class CyclingSwitch:
+            def __init__(self):
+                self.calls = []
+                self.enabled = True
+            async def state(self):
+                return "on" if self.enabled else "off"
+            async def set_power(self, enabled):
+                self.calls.append(enabled)
+                self.enabled = enabled
+        switch = CyclingSwitch()
+        manager = CommandManager(Bus())
+        async def sleep(seconds):
+            self.assertTrue(await journal.pending())
+        controller = PowerController(manager, switch, journal, sleep=sleep)
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_clear(path, *args, **kwargs):
+            if switch.calls == [False, True]:
+                raise WriteError("Cannot clear pending marker")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_clear) as writer:
+            with self.assertRaises(StorageError):
+                await controller.restart()
+            self.assertEqual(writer.call_count, 2)
+        self.assertEqual(switch.calls, [False, True])
+        self.assertTrue(switch.enabled)
+        self.assertTrue(manager.suspended)
+        hass = self.new_hass()
+        journal = self.power(hass)
+        self.assertTrue(await journal.pending())
+        new_manager = CommandManager(Bus())
+        controller = PowerController(new_manager, switch, journal)
+        startup = DurableStartup(new_manager, controller, journal, None,
+                                 self.checkpoints(hass),
+                                 MaintenanceStore(hass, self.entry_id),
+                                 self.incidents(hass))
+        self.assertEqual(await asyncio.wait_for(startup.run(), 10), "normal")
+        self.assertEqual(switch.calls, [False, True, True])
+        self.assertFalse(await self.power(self.new_hass()).pending())
+        self.assertFalse(new_manager.suspended)
+
+    async def test_shutdown_before_preparation_never_creates_obligation(self):
+        journal = self.power(self.hass)
+        self.hass.set_state(CoreState.stopping)
+        switch = Switch()
+        controller = PowerController(CommandManager(Bus()), switch, journal)
+        with self.assertRaises(StorageError):
+            await controller.restart()
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(await self.power(self.new_hass()).raw_marker())

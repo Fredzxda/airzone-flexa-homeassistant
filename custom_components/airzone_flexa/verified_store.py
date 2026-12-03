@@ -66,21 +66,21 @@ class VerifiedStore:
         async with self.lock:
             return await self.hass.async_add_executor_job(self._read_disk)
 
-    def _require_writable(self):
+    def require_writable(self):
         if self.hass.state in (CoreState.stopping, CoreState.final_write, CoreState.stopped):
             raise StorageError(f"Critical journal write refused during shutdown: {self.key}")
 
     async def _commit(self, snapshot, expected_json):
-        self._require_writable()
+        self.require_writable()
         await self._store.async_save(snapshot)
         actual = await self.hass.async_add_executor_job(self._read_disk)
         if actual is None or _canonical(actual) != expected_json:
             raise StorageError(f"Critical journal persistence not confirmed: {self.key}")
-        self._require_writable()
+        self.require_writable()
 
     async def async_save(self, data):
         async with self.lock:
-            self._require_writable()
+            self.require_writable()
             # Never overwrite unreadable evidence, even with a valid new payload.
             await self.hass.async_add_executor_job(self._read_disk)
             if not isinstance(data, dict):

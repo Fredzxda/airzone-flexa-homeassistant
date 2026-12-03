@@ -69,3 +69,20 @@ Write failures are injected at the HA file writer, while actual normal writes
 and all reads use disk. Subsequent work: cancellation during disk commits,
 shutdown racing with power dispatch, clear failure after ON, multi-journal
 recovery and real process termination.
+
+## Shutdown and electrical journal clearing
+
+The real PowerStore now exposes a synchronous lifecycle gate checked by
+PowerController at authorization and immediately before OFF dispatch, after
+the last awaited switch-state check. It refuses stopping/final_write/stopped.
+Emergency ON never calls that gate. If shutdown or a failed disk write prevents
+clearing the pending marker, keep commands suspended and retain the marker
+when the old disk contents survive. Startup can reconcile by sending ON only,
+then verify persistence of the cleared marker. Four real-storage TI cover
+shutdown before preparation, shutdown after the pending save, shutdown while
+OFF, and an injected atomic-write failure after confirmed ON followed by
+startup reconciliation. The switch is simulated; the actual HA service adapter
+must also check shutdown immediately before OFF service dispatch, and runtime
+must drain active recovery on shutdown. No guarantee of service availability
+during HA shutdown or abrupt process/power loss. The present gate is optional
+for standalone journals and mandatory on the real PowerStore path.

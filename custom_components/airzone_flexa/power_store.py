@@ -9,6 +9,10 @@ class PowerStore:
         self.switch_id = switch_id
         self.lock = asyncio.Lock()
 
+    def require_new_cut_allowed(self):
+        """Synchronous final gate before sending OFF, never applied to ON."""
+        self.store.require_writable()
+
     async def _load(self):
         data = await self.store.async_load()
         if data is None:
