@@ -22,11 +22,12 @@ class Poller:
 
     def __init__(self, manager, zones, *, health_interval=15,
                  fast_interval=30, limits_interval=900, read_timeout=4,
-                 presence_lifecycle=None, read_mode=READ_UNIT):
+                 presence_lifecycle=None, read_mode=READ_UNIT, switch_health=None):
         if read_mode not in READ_MODES:
             raise ValueError("Invalid read mode")
         self.read_mode = read_mode
         self.manager = manager
+        self.switch_health = switch_health
         self.zones = tuple(sorted(set(zones)))
         self.mask = presence_mask(self.zones)
         if not self.mask or min(health_interval, fast_interval, limits_interval, read_timeout) <= 0:
@@ -78,6 +79,8 @@ class Poller:
             self.health.loss_since = None
             self.health.good_reads = 0
             self.health.last_sample = None
+            if self.switch_health is not None:
+                self.switch_health.invalidate(asyncio.get_running_loop().time())
             return True
         return False
 
@@ -104,6 +107,8 @@ class Poller:
                 self.present = ()
                 self.next_health = 0
             if self.manager.suspension_reasons - {"health"} and not diagnostic:
+                if self.switch_health is not None:
+                    self.switch_health.invalidate(loop.time())
                 self.samples.clear()
                 self.present = ()
                 self.next_health = 0
@@ -127,6 +132,8 @@ class Poller:
                 self.presence.observe(word)
                 if not diagnostic:
                     self.health.observe(now, word)
+                    if self.switch_health is not None:
+                        self.switch_health.observe_probe(now, confirmed=word is not None)
                 self.present = tuple(z for z in present_zones(word or 0) if z in self.zones)
                 for zone in self.zones:
                     if zone not in self.present:

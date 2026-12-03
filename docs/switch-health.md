@@ -1,0 +1,7 @@
+# Passive switch supervision
+
+SwitchHealth is independent of CommandManager suspension. A configured switch reporting off or unknown inhibits new power cycles immediately but does not inhibit ordinary Modbus commands. No switch is a normal configuration without power-cycle capability. Recovery requires on continuously for 30 seconds, two distinct successful presence probes with no gap over 30 seconds, and confirmed absence of recovery obligations. A successful zero bitmap confirms communication, not zone availability; HealthGuard remains independent. Poller feeds existing probes only, and invalidates evidence during maintenance. No new Modbus reads.
+
+Notification events are emitted once after 120 seconds of persistent bad switch state and once after confirmed recovery. Runtime must subscribe to switch changes, supply monotonic timestamps, tick even without state changes, supply fresh obligation status, consume events and gate every new power cycle (including manual requests). Expected off states during authorized maintenance must be excluded from supervision. Startup recovery and electrical obligations retain priority. No automatic power command is issued by this component. Event delivery and restart gate wiring remain pending. A coherent state does not establish physical switch identity.
+
+Tests exercise the actual guard without mocks. Full integration tests with real Poller, manager, journals and HA switch adapter remain required.
