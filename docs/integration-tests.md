@@ -19,3 +19,7 @@ Keep fast simulated timing for routine CI. The simulator is not proof of hardwar
 ## Suite layout
 
 Integration tests live in `tests/integration/`, unit tests in `tests/unit/`, shared recovery fixtures in `tests/fixtures/`. Separate GitHub workflows run each suite. System tests are reserved for later.
+
+## Stage boundary interruption
+
+Two integration tests cover twelve cancellation scenarios before and after saving each register-stage checkpoint (enable, minimum, maximum, restore_target, restore_state, verify). Recreate coordinators and storage adapters with the retained checkpoint and register state, then verify two zones with different limits, targets and states, preservation of unrelated state bits and no electrical commands. This simulates cooperative cancellation, not abrupt process death or actual disk persistence. Partial writes within a stage remain a separate test target.

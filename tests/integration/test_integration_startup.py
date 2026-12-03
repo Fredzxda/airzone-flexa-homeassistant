@@ -197,3 +197,58 @@ class StartupIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PowerError):
             await self.power.restart()
         self.assertEqual(self.switch.calls, [True] * 3)
+
+    async def interrupted_stage(self, stage, after_save):
+        self.setup_system(stage="power_restored", pending=False, confirms=True)
+        self.settings = (ZoneSettings(1, 180, 300, 220, 1),
+                         ZoneSettings(2, 190, 290, 235, 4))
+        self.bus.words.update({9: 3, 256: 2, 259: 230,
+                               512: 1, 513: 190, 514: 290, 515: 230})
+        self.checkpoints.current = RecoveryCheckpoint("c", self.journal.switch_id,
+            4, self.settings, "power_restored")
+        self.recovery.zones = (1, 2)
+        self.recovery.mask = 3
+        original = self.checkpoints.save
+        async def save(checkpoint, *, expected):
+            if checkpoint is not None and checkpoint.stage == stage:
+                if after_save:
+                    await original(checkpoint, expected=expected)
+                raise asyncio.CancelledError()
+            await original(checkpoint, expected=expected)
+        self.checkpoints.save = save
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(self.startup.run(), 2)
+        self.assertTrue(self.manager.suspended)
+        self.assertEqual(self.switch.calls, [])
+        saved = self.checkpoints.current
+        words = dict(self.bus.words)
+        marker = dict(self.journal.marker)
+        settings = self.settings
+        # Recreate all coordinators, locks, guards and in-memory storage adapters.
+        self.setup_system(stage=saved.stage, pending=False, confirms=True)
+        self.checkpoints.current = saved
+        self.journal.marker = marker
+        self.bus.words = words
+        self.recovery.zones = (1, 2)
+        self.recovery.mask = 3
+        self.assertEqual(await asyncio.wait_for(self.startup.run(), 2), "normal")
+        self.assertIsNone(self.checkpoints.current)
+        self.assertFalse(self.manager.suspended)
+        self.assertEqual(self.switch.calls, [])
+        for zone in settings:
+            base = 256 * zone.zone
+            self.assertEqual(self.bus.words[base + 3], zone.target)
+            self.assertEqual(self.bus.words[base] & 5, zone.state & 5)
+            self.assertEqual(self.bus.words[base + 1], zone.minimum)
+            self.assertEqual(self.bus.words[base + 2], zone.maximum)
+        self.assertEqual(self.bus.words[256] & 2, 2)
+
+    async def test_interrupt_before_stage_persistence(self):
+        for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state", "verify"):
+            with self.subTest(stage=stage):
+                await self.interrupted_stage(stage, False)
+
+    async def test_interrupt_after_stage_persistence(self):
+        for stage in ("enable", "minimum", "maximum", "restore_target", "restore_state", "verify"):
+            with self.subTest(stage=stage):
+                await self.interrupted_stage(stage, True)
