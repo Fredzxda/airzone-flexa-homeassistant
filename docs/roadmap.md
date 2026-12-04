@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `2b5d623` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 132 real-storage
+Updated 2026-12-04. Baseline: `f1b46bf` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 138 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -72,8 +72,14 @@ and atomically advances to power_confirmed. Known matching pending ON must
 first be fulfilled through startup. No original journal is changed, and the
 next phase must reverify physical conditions before reconstruction. Unknown
 power envelopes, changed evidence or a changed configuration require an
-explicit evidence revision workflow (not yet implemented). Next: guarded
-reconstruction and explicit settings reconciliation, then native UI routing.
+explicit evidence revision workflow (not yet implemented). Guarded reconstruction persists the reconstructing phase before writes, marks
+the inventory with the recovery identity, establishes a conservative electrical
+marker, and restores only missing/malformed containers while preserving
+readable settings and incident files byte-for-byte. The deterministic targets
+allow resumption after each atomic write. Unsupported/invalid readable payloads
+still require an explicit review path; reconstruction never treats provisional
+empty containers as resolved settings. Next: settings reconciliation, evidence
+revision and completion, then native UI routing.
 This remains a development-only increment without completion/retirement.
 
 Provide an explicit recovery workflow that inventories all five critical files,

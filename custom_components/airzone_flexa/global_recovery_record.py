@@ -1,7 +1,8 @@
 """Independent durable capture of global-recovery evidence.
 
-Archival and electrical confirmation do not grant permission to replace a
-journal, send ON/OFF, or restore settings. The owning startup/power locks serialize all operations.
+Archival and electrical confirmation do not alone grant permission to replace
+a journal, send ON/OFF, or restore settings. The owning startup/power locks
+serialize all operations.
 """
 import base64
 from contextlib import nullcontext
@@ -34,8 +35,8 @@ class GlobalRecoveryRecord:
             raise ValueError("Invalid global recovery record")
         if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("Unsupported global recovery version")
-        if (data["phase"] not in ("archived", "power_confirmed")
-                or ("power_confirmation" in data) != (data["phase"] == "power_confirmed")):
+        if (data["phase"] not in ("archived", "power_confirmed", "reconstructing", "reconstructed")
+                or ("power_confirmation" in data) != (data["phase"] != "archived")):
             raise ValueError("Unsupported global recovery phase")
         if UUID(data["recovery_id"]).hex != data["recovery_id"]:
             raise ValueError("Invalid global recovery identity")
@@ -87,7 +88,7 @@ class GlobalRecoveryRecord:
             raise ValueError("Incomplete archived journal set")
         if diagnosis_token(scope, observations) != data["token"]:
             raise ValueError("Global recovery evidence token mismatch")
-        if data["phase"] == "power_confirmed":
+        if data["phase"] != "archived":
             proof = data["power_confirmation"]
             if (not isinstance(proof, dict) or set(proof) != {
                     "switch_id", "state", "present_zones", "mode", "power_digest"}
@@ -125,6 +126,19 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global electrical confirmation unverified")
+        return updated
+
+    async def advance_reconstruction(self, expected, phase):
+        """Internal durable phase transition, under the shared repair locks."""
+        transitions = {"power_confirmed": "reconstructing",
+                       "reconstructing": "reconstructed"}
+        if transitions.get(expected["phase"]) != phase or await self.load() != expected:
+            raise RepairError("Global reconstruction phase changed")
+        updated = {**expected, "phase": phase}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global reconstruction phase unverified")
         return updated
 
     async def archive(self, token, *, confirmed=False):

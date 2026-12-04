@@ -23,6 +23,7 @@ from custom_components.airzone_flexa.inventory_repair import InventoryRepair
 from custom_components.airzone_flexa.global_recovery_diagnosis import GlobalRecoveryInspector, MAX_DIAGNOSTIC_BYTES
 from custom_components.airzone_flexa.global_recovery_record import GlobalRecoveryRecord
 from custom_components.airzone_flexa.global_power_repair import GlobalPowerRepair
+from custom_components.airzone_flexa.global_journal_reconstruction import GlobalJournalReconstruction
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -3697,3 +3698,158 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(switch.calls, [])
         self.assertEqual(await startup.retry(), "global_recovery")
         self.assertTrue(startup.manager.suspended)
+
+    async def global_reconstruction_fixture(self):
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token,
+                                         confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        return startup, bus, switch, original, GlobalJournalReconstruction(startup, verify)
+
+    async def test_global_reconstruction_total_loss_creates_provisional_journals(self):
+        startup, bus, switch, original, repair = await self.global_reconstruction_fixture()
+        preview = await repair.preview()
+        self.assertEqual(preview.actions, tuple((name, "write")
+                         for name in ("inventory", *JOURNALS)))
+        with self.assertRaises(RepairError):
+            await repair.reconstruct(preview)
+        self.assertEqual(await repair.reconstruct(preview, confirmed=True), "global_recovery")
+        result = await repair.record.load()
+        self.assertEqual(result["phase"], "reconstructed")
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual((await self.disk_data("inventory"))["global_recovery_id"],
+                         original["recovery_id"])
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": False, "switch_id": self.switch_id, "incoherent": True})
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertIsNone(await startup.legacy.load())
+        self.assertTrue(await startup.incidents.history_review_required())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        # Even loss of the independent record cannot make the provisional
+        # manifest ready or permit automatic settings replay.
+        await asyncio.to_thread(GlobalRecoveryRecord(startup).store.path.unlink)
+        with self.assertRaises(StorageError):
+            await startup.retry()
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_reconstruction_preserves_surviving_approval_and_checkpoint(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        checkpoint_path = startup.checkpoints.store.path
+        incident_path = startup.incidents.storage.path
+        checkpoint_bytes = await asyncio.to_thread(checkpoint_path.read_bytes)
+        incident_bytes = await asyncio.to_thread(incident_path.read_bytes)
+        await asyncio.to_thread(startup.journal.store.path.write_bytes, b'{')
+        await asyncio.to_thread(startup.legacy.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        repair = GlobalJournalReconstruction(startup, verify)
+        preview = await repair.preview()
+        self.assertEqual(dict(preview.actions)["checkpoint"], "preserve")
+        self.assertEqual(dict(preview.actions)["incidents"], "preserve")
+        await repair.reconstruct(preview, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(checkpoint_path.read_bytes), checkpoint_bytes)
+        self.assertEqual(await asyncio.to_thread(incident_path.read_bytes), incident_bytes)
+        self.assertEqual(await startup.incidents.snapshot(), original)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_global_reconstruction_refuses_unsupported_and_stale_peer(self):
+        startup, bus, switch, original, repair = await self.global_reconstruction_fixture()
+        preview = await repair.preview()
+        await startup.checkpoints.store.create_missing({"checkpoint": None})
+        with self.assertRaises(RepairError):
+            await repair.reconstruct(preview, confirmed=True)
+        self.assertEqual((await repair.record.load())["phase"], "power_confirmed")
+        self.assertFalse(startup.journal.store.path.exists())
+        self.assertFalse(repair.record.inspector.stores["inventory"].path.exists())
+        await asyncio.to_thread(startup.checkpoints.store.path.unlink)
+        preview = await repair.preview()
+        switch.enabled = False
+        with self.assertRaises(RepairError):
+            await repair.reconstruct(preview, confirmed=True)
+        self.assertEqual((await repair.record.load())["phase"], "power_confirmed")
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_reconstruction_foreign_journal_refused_before_any_write(self):
+        journals = await self.provision_inventory()
+        await journals.incidents.storage.async_save({"version": 99,
+            "controller_id": self.controller_id, "active": None, "archives": []})
+        await asyncio.to_thread(journals.power.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        repair = GlobalJournalReconstruction(startup, verify)
+        with self.assertRaises(RepairError):
+            await repair.preview()
+        self.assertEqual((await archive.load())["phase"], "power_confirmed")
+        self.assertFalse(startup.journal.store.path.exists())
+        self.assertEqual((await self.disk_data("incidents"))["version"], 99)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_reconstruction_fault_matrix_resumes_each_atomic_write(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        expected = [".global_recovery", ".inventory", ".power", ".checkpoint",
+                    ".restoration", ".incidents", ".global_recovery"]
+        for fail_at in range(1, 8):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"global_rebuild_fault_{fail_at}"
+                startup, bus, switch, original, repair = await self.global_reconstruction_fixture()
+                preview = await repair.preview()
+                writes = []
+                def fail_transition(path, *args, **kwargs):
+                    writes.append(Path(path).suffix)
+                    if len(writes) == fail_at:
+                        raise WriteError("Injected reconstruction failure")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_transition):
+                    with self.assertRaises(StorageError):
+                        await repair.reconstruct(preview, confirmed=True)
+                self.assertEqual(writes, expected[:fail_at])
+                paused = await repair.record.load()
+                self.assertEqual(paused["evidence"], original["evidence"])
+                self.assertEqual(paused["phase"],
+                                 "power_confirmed" if fail_at == 1 else "reconstructing")
+                self.assertTrue(startup.manager.suspended)
+                self.assertEqual(switch.calls, [])
+                startup, bus, switch = self.strict_startup()
+                switch.entity_id = self.switch_id
+                self.assertEqual(await startup.run(), "global_recovery")
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                repair = GlobalJournalReconstruction(startup, verify)
+                preview = await repair.preview()
+                await repair.reconstruct(preview, confirmed=True)
+                result = await repair.record.load()
+                self.assertEqual(result["phase"], "reconstructed")
+                self.assertEqual(result["evidence"], original["evidence"])
+                self.assertTrue(await startup.incidents.history_review_required())
+                self.assertEqual((await self.disk_data("inventory"))["global_recovery_id"],
+                                 original["recovery_id"])
+                self.assertEqual(switch.calls, [])
+                self.assertEqual(bus.words[259], 230)
+                self.assertTrue(startup.manager.suspended)
