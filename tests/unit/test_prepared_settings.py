@@ -52,7 +52,9 @@ class PreparedSettingsTests(unittest.IsolatedAsyncioTestCase):
         await self.prepare()
         self.storage.fail = True
         with self.assertRaises(OSError):
-            await self.store.prepare_settings(self.incident, (ZoneSettings(1, 180, 300, 230, 4),), mode=4, zones=(1,))
+            await self.store.prepare_settings(self.incident,
+                (ZoneSettings(1, 180, 300, 230, 4),), mode=4, zones=(1,),
+                replace_expected=(4, self.settings), expected_revision=0)
         self.assertEqual(await self.store.prepared_settings(self.incident), (4, self.settings))
 
     async def test_verified_clear_retains_repair_evidence(self):
