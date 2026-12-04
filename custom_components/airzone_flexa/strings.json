@@ -214,7 +214,7 @@
         "step": {
           "zone": {
             "title": "Select settings",
-            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\\n\\n1 — Checkpoint: {checkpoint}\\n\\n2 — Restoration: {legacy}\\n\\n3 — Current Flexa: {live}\\n\\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
+            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\n\n1 — Checkpoint: {checkpoint}\n\n2 — Restoration: {legacy}\n\n3 — Current Flexa: {live}\n\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
             "data": {
               "source": "Source to keep (1 to 4)"
             }
@@ -230,14 +230,14 @@
           },
           "confirm": {
             "title": "Confirm restoration",
-            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nSettings will be checked before writing. No new power cut.",
+            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\n\n{settings}\n\nSettings will be checked before writing. No new power cut.",
             "data": {
               "confirmed": "I confirm these settings"
             }
           },
           "resume": {
             "title": "Resume saved approval",
-            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nResume without changing the saved approval.",
+            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\n\n{settings}\n\nResume without changing the saved approval.",
             "data": {
               "confirmed": "I confirm resuming"
             }
@@ -276,7 +276,7 @@
         "step": {
           "zone": {
             "title": "Select settings",
-            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\\n\\n1 — Checkpoint: {checkpoint}\\n\\n2 — Restoration: {legacy}\\n\\n3 — Current Flexa: {live}\\n\\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
+            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\n\n1 — Checkpoint: {checkpoint}\n\n2 — Restoration: {legacy}\n\n3 — Current Flexa: {live}\n\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
             "data": {
               "source": "Source to keep (1 to 4)"
             }
@@ -292,14 +292,14 @@
           },
           "confirm": {
             "title": "Confirm restoration",
-            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nSettings will be checked before writing. No new power cut.",
+            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\n\n{settings}\n\nSettings will be checked before writing. No new power cut.",
             "data": {
               "confirmed": "I confirm these settings"
             }
           },
           "resume": {
             "title": "Resume saved approval",
-            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nResume without changing the saved approval.",
+            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\n\n{settings}\n\nResume without changing the saved approval.",
             "data": {
               "confirmed": "I confirm resuming"
             }
