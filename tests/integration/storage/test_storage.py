@@ -26,6 +26,7 @@ from custom_components.airzone_flexa.global_power_repair import GlobalPowerRepai
 from custom_components.airzone_flexa.global_journal_reconstruction import GlobalJournalReconstruction
 from custom_components.airzone_flexa.global_settings_review import GlobalSettingsReview
 from custom_components.airzone_flexa.global_settings_restoration import GlobalSettingsRestoration
+from custom_components.airzone_flexa.global_obligation_retirement import GlobalObligationRetirement
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -4155,3 +4156,128 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await restore.record.load())["phase"], "settings_verified")
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def global_retirement_fixture(self, *, saved_approval=False):
+        startup, bus, switch, original, restore = await self.global_restoration_fixture(
+            saved_approval=saved_approval)
+        await restore.restore(await restore.preview(), confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        return startup, bus, switch, original, GlobalObligationRetirement(startup, verify)
+
+    async def test_global_retirement_preserves_original_approval_and_archives(self):
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=True)
+        peers = await startup.incidents.snapshot()
+        iid = peers["active"]["incident_id"]
+        preview = await retirement.preview()
+        self.assertEqual(preview.resolved, (iid,))
+        self.assertEqual(preview.retained, ())
+        with self.assertRaises(RepairError):
+            await retirement.retire(preview)
+        await retirement.retire(preview, confirmed=True)
+        result = await retirement.record.load()
+        self.assertEqual(result["phase"], "obligations_reconciled")
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertIsNone(await startup.legacy.load())
+        final = await startup.incidents.snapshot()
+        self.assertIsNone(final["active"])
+        self.assertEqual(final["repairs"], peers["repairs"])
+        self.assertIn(peers["active"], final["archives"])
+        self.assertEqual(final["global_resolutions"][result["recovery_id"]]["incident_ids"], [iid])
+        self.assertEqual((await self.disk_data("inventory"))["global_recovery_id"],
+                         result["recovery_id"])
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_retirement_total_loss_closes_only_history_review(self):
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture()
+        preview = await retirement.preview()
+        self.assertEqual(preview.history_review, original["recovery_id"])
+        self.assertEqual(preview.resolved, ())
+        await retirement.retire(preview, confirmed=True)
+        final = await startup.incidents.snapshot()
+        self.assertFalse(await startup.incidents.history_review_required())
+        self.assertEqual(final["global_resolutions"][original["recovery_id"]]["history_review"],
+                         original["recovery_id"])
+        self.assertEqual(final["archives"][0]["incident_id"], original["recovery_id"])
+        self.assertEqual((await retirement.record.load())["phase"], "obligations_reconciled")
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_retirement_unknown_incident_remains_open(self):
+        journals = await self.provision_inventory()
+        await journals.incidents.open("invalid_settings", {"kind": "unrecognized"})
+        await asyncio.to_thread(journals.power.store.path.unlink)
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture()
+        peers = await startup.incidents.snapshot()
+        preview = await retirement.preview()
+        self.assertEqual(preview.retained, (peers["active"]["incident_id"],))
+        with self.assertRaises(RepairError):
+            await retirement.retire(preview, confirmed=True)
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        self.assertEqual((await retirement.record.load())["phase"], "settings_verified")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_retirement_refuses_changed_live_and_peer(self):
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture()
+        preview = await retirement.preview()
+        bus.words[259] = 231
+        with self.assertRaises(RepairError):
+            await retirement.retire(preview, confirmed=True)
+        bus.words[259] = 220
+        await startup.legacy.save([asdict(z) for z in self.settings])
+        with self.assertRaises(RepairError):
+            await retirement.retire(preview, confirmed=True)
+        self.assertEqual((await retirement.record.load())["phase"], "settings_verified")
+        self.assertTrue(await startup.incidents.history_review_required())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_retirement_fault_matrix_preserves_archive_and_resumes(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        # Saved approval fixture retains a real checkpoint; legacy was lost
+        # and already reconstructed empty, so it requires no retirement write.
+        expected = [".global_recovery", ".incidents", ".checkpoint", ".global_recovery"]
+        for fail_at in range(1, 5):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"global_retire_fault_{fail_at}"
+                startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+                    saved_approval=True)
+                preview = await retirement.preview()
+                writes = []
+                def fail_save(path, *args, **kwargs):
+                    writes.append(Path(path).suffix)
+                    if len(writes) == fail_at:
+                        raise WriteError("Cannot persist retirement transition")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_save):
+                    with self.assertRaises(StorageError):
+                        await retirement.retire(preview, confirmed=True)
+                self.assertEqual(writes, expected[:fail_at])
+                paused = await retirement.record.load()
+                self.assertEqual(paused["evidence"], original["evidence"])
+                self.assertEqual(paused["phase"], "settings_verified" if fail_at == 1 else "retiring")
+                self.assertTrue(startup.manager.suspended)
+                words = dict(bus.words)
+                startup, bus, switch = self.strict_startup()
+                bus.words.update(words)
+                switch.entity_id = self.switch_id
+                self.assertEqual(await startup.run(), "global_recovery")
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                retirement = GlobalObligationRetirement(startup, verify)
+                await retirement.retire(await retirement.preview(), confirmed=True)
+                final = await retirement.record.load()
+                self.assertEqual(final["phase"], "obligations_reconciled")
+                self.assertEqual(final["evidence"], original["evidence"])
+                self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+                self.assertIsNone(await startup.incidents.current_incident())
+                self.assertEqual(switch.calls, [])
+                self.assertTrue(startup.manager.suspended)

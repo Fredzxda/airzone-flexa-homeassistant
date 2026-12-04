@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `1ae0445` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 148 real-storage
+Updated 2026-12-04. Baseline: `f65f463` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 153 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration validated at `f65f463`; obligation retirement implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -87,8 +87,13 @@ mode manually; no implicit change. Guarded restoration persists settings_restori
 register writes, rechecks the approved scope and reconstructed peer evidence,
 and verifies live settings before settings_verified. A restart can reuse the
 same saved approval, skipping already matching registers. Neither peer retirement
-nor startup release occurs in this phase. Next: incident reconciliation, evidence
-revision and completion, then native UI routing.
+nor startup release occurs in this phase. Retirement now persists a separate retiring phase, rechecks verified live
+settings and deterministic peer baselines, archives the recognized incident
+resolutions with original approvals preserved, retires old settings snapshots,
+and persists obligations_reconciled. Unknown or differently scoped incidents
+block retirement without discarding evidence. The inventory and global holds
+remain active. Next: evidence revision, lost global record recovery and final
+archive/release, then native UI routing.
 This remains a development-only increment without completion/retirement.
 
 Provide an explicit recovery workflow that inventories all five critical files,
