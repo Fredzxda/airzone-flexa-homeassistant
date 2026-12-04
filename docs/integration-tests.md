@@ -451,3 +451,20 @@ invalid deferred data, switch replacement, missing power journal, restart
 and interrupted promotion. Native routing after electrical completion
 returns the promoted incident; runtime classification still pending.
 No additional electrical command or periodic read is introduced.
+
+## Concurrent incidents — clean switch identity changes
+
+A strict startup now routes any changed persisted electrical identity
+(including clean markers and previously unconfigured switches) to the
+manual identity confirmation flow before settings replay or normal control.
+A clean marker cannot authorize ON. Strict marker writes cannot silently
+replace a different identity. The same verified, archived retirement as
+for pending/incoherent markers applies; a newly configured switch must be
+requalified. The deferred settings approval and history-loss hold remain
+unchanged. If a matching pending ON remains unconfirmed at strict startup
+with an active incident, electrical recovery retains priority rather than
+offering an unusable settings dialog. Two unit tests and four real-storage
+integration tests cover identity structure, clean replacement with approval,
+new switch, removal with history hold, and unconfirmed matching ON.
+The first increment is CI validated at 63d4a8f. Combined damage and multiple
+independent electrical owners still require broader recovery.

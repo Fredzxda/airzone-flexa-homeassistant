@@ -1,6 +1,7 @@
 """Explicit power-only repair; never issue a power-off command."""
 import asyncio
 from .power import PowerError
+from .power_identity import mismatched_marker
 
 
 class SwitchRepair:
@@ -18,6 +19,12 @@ class SwitchRepair:
         self.lock = asyncio.Lock()
         self.requalify = requalify
 
+    def _valid_original(self, marker):
+        if self.requalify:
+            return mismatched_marker(marker, self.journal.switch_id)
+        return (isinstance(marker, dict) and marker.get("pending") is True
+                and marker.get("switch_id") != self.journal.switch_id)
+
     async def resolve(self, incident, *, owner, action, confirmed=False, approved_switch=None):
         async with self.lock:
             if confirmed is not True or owner is None or owner is not self.manager.repair_owner:
@@ -31,13 +38,9 @@ class SwitchRepair:
             retired = marker == replacement
             if retired:
                 archived = await self.incidents.archived_power(incident)
-                if (archived is None or not (archived.get("pending") is True
-                        or (self.requalify and archived.get("incoherent") is True))
-                        or archived.get("switch_id") == self.journal.switch_id):
+                if not self._valid_original(archived):
                     raise PowerError("No archived mismatched power marker")
-            elif (marker is None or not (marker["pending"] is True
-                    or (self.requalify and marker.get("incoherent") is True))
-                    or marker["switch_id"] == self.journal.switch_id):
+            elif not self._valid_original(marker):
                 raise PowerError("No mismatched power marker")
             original = archived if retired else marker
             if action == "use_new_switch":

@@ -6,6 +6,7 @@ import json
 from .settings_repair_session import SettingsRepairSession
 from .repair_settings import RepairError
 from .switch_repair import SwitchRepair
+from .power_identity import mismatched_marker
 from .incident_store import deferrable_settings
 from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK
 
@@ -13,7 +14,7 @@ from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK
 @dataclass(frozen=True)
 class SwitchChangePreview:
     incident_id: str
-    old_switch: str
+    old_switch: str | None
     new_switch: str | None
     state: str
     pending_on: bool
@@ -44,9 +45,8 @@ class SwitchChangeRepair(SettingsRepairSession):
         current = await self.incidents.current_incident()
         active = (await self.incidents.snapshot())["active"]
         if current is None or (create and deferrable_settings(active)):
-            if (not create or marker is None or marker["switch_id"] == self.journal.switch_id
-                    or not (marker["pending"] or marker.get("incoherent") is True)):
-                raise RepairError("No mismatched electrical obligation")
+            if not create or not mismatched_marker(marker, self.journal.switch_id):
+                raise RepairError("No recognized mismatched electrical identity")
             current = await self.incidents.open_electrical("switch_changed",
                 {"kind": "native_switch_change", "power_marker": marker,
                  "new_switch_id": self.journal.switch_id})
@@ -58,10 +58,7 @@ class SwitchChangeRepair(SettingsRepairSession):
         original = evidence.get("power_marker")
         if (evidence.get("kind") != "native_switch_change"
                 or evidence.get("new_switch_id") != self.journal.switch_id
-                or not isinstance(original, dict)
-                or not isinstance(original.get("switch_id"), str)
-                or original["switch_id"] == self.journal.switch_id
-                or not (original.get("pending") is True or original.get("incoherent") is True)):
+                or not mismatched_marker(original, self.journal.switch_id)):
             raise RepairError("Switch identity or original evidence changed")
         retired = marker == self._replacement()
         if retired:

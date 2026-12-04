@@ -1,6 +1,7 @@
 """Persist the power obligation against the configured switch identity."""
 import asyncio
 from .verified_store import VerifiedStore
+from .power_identity import mismatched_marker
 
 
 class PowerStore:
@@ -46,8 +47,10 @@ class PowerStore:
             raise ValueError("Invalid power marker")
         async with self.lock:
             data = await self._load()
-            if data is not None and (data["pending"] or data.get("incoherent", False)) and data["switch_id"] != self.switch_id:
-                raise RuntimeError("Pending power obligation belongs to another switch")
+            if (data is not None and data["switch_id"] != self.switch_id
+                    and (data["pending"] or data.get("incoherent", False)
+                         or self.inventory is not None)):
+                raise RuntimeError("Electrical identity must be reconciled before changing the marker")
             if data is not None and data.get("incoherent", False):
                 raise RuntimeError("Electrical incoherence must be resolved before a new cut")
             if pending and self.inventory is not None:
@@ -57,7 +60,7 @@ class PowerStore:
     async def retire_mismatch(self, *, expected, verified=False, requalify=False):
         if (verified is not True or expected is None
                 or not (expected.get("pending") is True
-                        or (requalify is True and expected.get("incoherent") is True))):
+                        or (requalify is True and mismatched_marker(expected, self.switch_id)))):
             raise ValueError("Verified mismatched marker required")
         async with self.lock:
             if await self._load() != expected or expected["switch_id"] == self.switch_id:

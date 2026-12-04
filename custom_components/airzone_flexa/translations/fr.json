@@ -206,7 +206,7 @@
         "step": {
           "confirm": {
             "title": "Confirmer le changement de switch",
-            "description": "Ancien switch : {old}. Switch actuellement configuré : {new} ({state}).\n\nObligation ON non résolue : {pending}. Réinitialisation : {checkpoint}. Restauration : {legacy} (1 = oui, 0 = non).\n\nChoisissez power_restored_manually si vous avez rétabli physiquement l'alimentation de la Flexa. Aucun ordre électrique ne sera envoyé. Si use_new_switch est disponible, vous pouvez autoriser uniquement la commande ON sur le nouveau switch indiqué, après avoir vérifié qu'il alimente bien la Flexa. Aucune commande OFF. Les paramètres sauvegardés restent à vérifier séparément.",
+            "description": "Ancien switch : {old}. Switch actuellement configuré : {new} ({state}).\n\nObligation ON non résolue : {pending}. Réinitialisation : {checkpoint}. Restauration : {legacy} (1 = oui, 0 = non).\n\nChoisissez power_restored_manually si vous avez rétabli physiquement l'alimentation de la Flexa. Aucun ordre électrique ne sera envoyé. Si use_new_switch est disponible, vous pouvez autoriser uniquement la commande ON sur le nouveau switch indiqué, après avoir vérifié qu'il alimente bien la Flexa. Aucune commande OFF. Les paramètres sauvegardés restent à vérifier séparément.\n\nUn tiret indique qu'aucun switch n'était ou n'est configuré. Sans obligation ON, seule la vérification manuelle est autorisée.",
             "data": {
               "action": "Action autorisée",
               "confirmed": "Je confirme l'identité et l'action choisie"

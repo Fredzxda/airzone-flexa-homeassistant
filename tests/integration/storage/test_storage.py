@@ -2577,3 +2577,123 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(startup.manager.suspended)
         self.assertEqual(switch.calls, [])
         await bridge.close()
+
+    async def test_clean_switch_change_preserves_approved_settings_and_requires_manual_verification(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        old_marker = await startup.journal.raw_marker()
+        self.assertFalse(old_marker["pending"])
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "switch_intervention")
+        with self.assertRaises(RuntimeError):
+            await startup.journal.mark_pending(True)
+        self.assertEqual(await startup.journal.raw_marker(), old_marker)
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["pending"], "0")
+        self.assertEqual((await startup.incidents.snapshot())["deferred"], [original["active"]])
+        denied = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+        self.assertEqual(denied["errors"]["action"], "invalid_action")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(switch.calls, [])
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish(await bridge._route("incident"))
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "resume")
+        self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bridge.status, "degraded")
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        await bridge.close()
+
+    async def test_new_switch_after_no_switch_requires_explicit_identity_verification(self):
+        self.switch_id = None
+        await self.provision_inventory()
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["old"], "—")
+        self.assertEqual(form["description_placeholders"]["pending"], "0")
+        denied = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+        self.assertEqual(denied["errors"]["action"], "invalid_action")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bridge.status, "switch_repaired")
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": False, "switch_id": self.switch_id, "incoherent": True})
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "degraded")
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        self.assertEqual(switch.calls, [])
+
+    async def test_clean_switch_removal_needs_no_command_and_preserves_history_hold(self):
+        journals = await self.provision_inventory()
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        repair = IncidentJournalRepair(startup)
+        preview = await repair.preview()
+        await repair.apply(preview.token, confirmed=True)
+        self.assertTrue(await startup.incidents.history_review_required())
+        self.switch_id = None
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        startup = DurableStartup(CommandManager(bus), None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": False, "switch_id": None})
+        self.assertEqual(bridge.status, "incident_history_review")
+        self.assertTrue(await startup.incidents.history_review_required())
+        self.assertTrue(startup.manager.suspended)
+        await bridge.close()
+
+    async def test_matching_unconfirmed_on_keeps_priority_over_saved_approval(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await startup.journal.mark_pending(True)
+        startup, bus, switch = self.strict_startup()
+        switch.enabled = False
+        async def unconfirmed(enabled):
+            switch.calls.append(enabled)
+            raise OSError("Temporary ON failure")
+        switch.set_power = unconfirmed
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        self.assertTrue(startup.retryable)
+        self.assertTrue(await startup.journal.pending())
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [True] * 3)
+        switch.enabled = True
+        self.assertEqual(await startup.retry(), "incident")
+        self.assertFalse(await startup.journal.pending())
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        self.assertEqual(switch.calls, [True] * 3)

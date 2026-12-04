@@ -206,7 +206,7 @@
         "step": {
           "confirm": {
             "title": "Confirm changed switch",
-            "description": "Previous switch: {old}. Currently configured switch: {new} ({state}).\n\nUnresolved ON obligation: {pending}. Checkpoint: {checkpoint}. Restoration: {legacy} (1 = yes, 0 = no).\n\nChoose power_restored_manually if you physically restored Flexa power; no electrical command will be sent. If use_new_switch is available, authorize only ON to the listed new switch after verifying it powers the Flexa. No OFF command. Saved settings remain for separate review.",
+            "description": "Previous switch: {old}. Currently configured switch: {new} ({state}).\n\nUnresolved ON obligation: {pending}. Checkpoint: {checkpoint}. Restoration: {legacy} (1 = yes, 0 = no).\n\nChoose power_restored_manually if you physically restored Flexa power; no electrical command will be sent. If use_new_switch is available, authorize only ON to the listed new switch after verifying it powers the Flexa. No OFF command. Saved settings remain for separate review.\n\nA dash means no switch was or is configured. Without a pending ON obligation, only manual verification is authorized.",
             "data": {
               "action": "Authorized action",
               "confirmed": "I confirm the identity and selected action"

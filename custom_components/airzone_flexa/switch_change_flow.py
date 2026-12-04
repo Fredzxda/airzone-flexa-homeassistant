@@ -22,7 +22,7 @@ class SwitchChangeFlow(RepairsFlow):
             data_schema=vol.Schema({
                 vol.Required("action"): vol.In(actions),
                 vol.Required("confirmed", default=False): bool}),
-            description_placeholders={"old": p.old_switch,
+            description_placeholders={"old": p.old_switch or "—",
                 "new": p.new_switch or "—", "state": p.state,
                 "pending": str(int(p.pending_on and not p.retired)),
                 "checkpoint": str(int(p.checkpoint_present)),

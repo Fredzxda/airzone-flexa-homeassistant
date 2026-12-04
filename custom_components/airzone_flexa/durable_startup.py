@@ -48,7 +48,8 @@ class DurableStartup:
                 incoherent = marker is not None and marker.get("incoherent") is True
                 # Check raw identity before pending(), which deliberately raises
                 # on a mismatched switch. Never send ON to an unapproved switch.
-                if (marker is not None and (marker["pending"] or incoherent)
+                if (marker is not None
+                        and (marker["pending"] or incoherent or self.inventory is not None)
                         and marker["switch_id"] != self.journal.switch_id):
                     return "switch_intervention"
                 pending = await self.journal.pending()
@@ -100,6 +101,12 @@ class DurableStartup:
                 if self.inventory is not None:
                     active = await self.incidents.current_incident()
                     if active is not None:
+                        # An unconfirmed matching ON remains an electrical
+                        # obligation. Do not route to a settings dialog that
+                        # cannot pass its power guard until ON is confirmed.
+                        if unconfirmed:
+                            self.retryable = True
+                            return "power_recovery_required"
                         return "incident"
                     # A compatible prior-switch snapshot is historical data,
                     # not a checkpoint to replay. Route to fresh settings
