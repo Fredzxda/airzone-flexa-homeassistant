@@ -151,3 +151,27 @@ distinguished from a new entry by files alone; trusted config entry lifecycle
 must prevent re-provisioning an existing entry. Inventory verifies existence
 and envelopes, not atomic consistency between journals or ongoing external
 file changes after the last check. One owner per entry remains required.
+
+## Missing settings journal repair (first explicit repair path)
+
+MissingSettingsRepair uses the strict inventory, real IncidentStore, existing
+SettingsRepair and DurableSettingsRepair. Preview requires an intact ready
+manifest, readable matching non-pending electrical journal, independently
+confirmed power/controller (runtime callback), no other active incident and
+no surviving nonempty settings obligation. It creates a durable incident with
+the missing file names and shows verified live values; no register writes.
+Explicit approval saves all zone settings before any register writes. The
+existing restricted repair restores targets then state bits, verifies live
+values and recreates only absent checkpoint/restoration files with empty
+payloads. Re-created files must not replace existing or corrupt evidence.
+The archived incident retains the missing-file list and approved settings.
+On failure the original approval is resumed without changes. On success
+ordinary startup retry revalidates the inventory before lifting suspension.
+Six real-storage TI cover correction, acceptance of unchanged live settings,
+failed write/recreation and persisted approval, surviving obligation, stale
+approval/evidence and unconfirmed power. Tests use a simulated switch and bus.
+This first path is intentionally limited to missing settings files with no
+surviving obligations; corrupt files, missing power/incident/inventory,
+conflicting obligations, unsupported mode, partial repair UI and automatic
+retry scheduling remain separate work. The runtime must supply actual
+controller identity verification and serialize cross-journal operations.

@@ -15,6 +15,10 @@ class StorageError(RuntimeError):
     """Critical persistence could not be established."""
 
 
+class MissingJournalError(StorageError):
+    """An expected journal is absent, rather than unreadable."""
+
+
 def _unique_pairs(pairs):
     result = {}
     for key, value in pairs:
@@ -51,7 +55,7 @@ class VerifiedStore:
                                      parse_constant=_reject_constant)
         except FileNotFoundError as err:
             if self.require_existing:
-                raise StorageError(f"Missing critical journal: {self.key}") from err
+                raise MissingJournalError(f"Missing critical journal: {self.key}") from err
             return None
         except (OSError, ValueError) as err:
             raise StorageError(f"Unreadable critical journal: {self.key}") from err
@@ -86,26 +90,42 @@ class VerifiedStore:
             self.require_writable()
             # Never overwrite unreadable evidence, even with a valid new payload.
             await self.hass.async_add_executor_job(self._read_disk)
-            if not isinstance(data, dict):
-                raise StorageError("Critical journal payload must be a mapping")
+            await self._save_payload(data)
+
+    async def create_missing(self, data):
+        """Explicit repair primitive; never replaces an existing file."""
+        if not self.require_existing:
+            raise StorageError("Strict journal required")
+        async with self.lock:
+            self.require_writable()
             try:
-                expected_json = _canonical(data)
-                snapshot = json.loads(expected_json)
-            except (TypeError, ValueError) as err:
-                raise StorageError(f"Invalid critical journal payload: {self.key}") from err
-            # Finish an already-started disk commit before releasing the lock on
-            # cancellation. The caller still receives cancellation, never success.
-            task = asyncio.create_task(self._commit(snapshot, expected_json))
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                while not task.done():
-                    try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        continue
-                    except Exception:
-                        break
-                if not task.cancelled():
-                    task.exception()
-                raise
+                await self.hass.async_add_executor_job(self._read_disk)
+            except MissingJournalError:
+                await self._save_payload(data)
+            else:
+                raise StorageError(f"Journal already exists: {self.key}")
+
+    async def _save_payload(self, data):
+        if not isinstance(data, dict):
+            raise StorageError("Critical journal payload must be a mapping")
+        try:
+            expected_json = _canonical(data)
+            snapshot = json.loads(expected_json)
+        except (TypeError, ValueError) as err:
+            raise StorageError(f"Invalid critical journal payload: {self.key}") from err
+        # Finish an already-started disk commit before releasing the lock on
+        # cancellation. The caller still receives cancellation, never success.
+        task = asyncio.create_task(self._commit(snapshot, expected_json))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not task.cancelled():
+                task.exception()
+            raise

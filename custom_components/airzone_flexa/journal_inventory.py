@@ -67,11 +67,18 @@ class JournalInventory:
                 await stores[name].async_save(initial[name])
             await manifest.async_save(self._manifest("ready"))
 
+    async def _validate_manifest(self):
+        manifest = await self._store("inventory", require_existing=True).async_load()
+        if manifest != self._manifest("ready"):
+            raise StorageError("Critical journal inventory incomplete or mismatched")
+
+    async def validate_manifest(self):
+        async with self.lock:
+            await self._validate_manifest()
+
     async def validate(self):
         async with self.lock:
-            manifest = await self._store("inventory", require_existing=True).async_load()
-            if manifest != self._manifest("ready"):
-                raise StorageError("Critical journal inventory incomplete or mismatched")
+            await self._validate_manifest()
             for name in JOURNALS:
                 await self._store(name, require_existing=True).async_load()
 

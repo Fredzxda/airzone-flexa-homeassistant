@@ -12,6 +12,9 @@ from homeassistant.util.file import WriteError
 from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
 from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
+from custom_components.airzone_flexa.missing_settings_repair import MissingSettingsRepair
+from custom_components.airzone_flexa.repair_settings import RepairError
+from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
 from custom_components.airzone_flexa.checkpoint_store import CheckpointStore
 from custom_components.airzone_flexa.power_store import PowerStore
@@ -803,3 +806,123 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(startup.manager.suspended)
         self.assertFalse(await startup.journal.pending())
         self.assertFalse(path.exists())
+
+    async def missing_repair_fixture(self, missing=("checkpoint",)):
+        journals = await self.provision_inventory()
+        for suffix in missing:
+            path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.{suffix}"
+            await asyncio.to_thread(path.unlink)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = MissingSettingsRepair(startup, (1,), verify_power)
+        return journals, startup, bus, switch, repair
+
+    async def test_missing_settings_explicit_correction_and_unblock(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture(
+            ("checkpoint", "restoration"))
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.missing, ("checkpoint", "restoration"))
+        self.assertEqual(preview.settings, (ZoneSettings(1, 180, 300, 230, 6),))
+        self.assertEqual(bus.words[259], 230)
+        self.assertTrue(startup.manager.suspended)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4, settings=self.settings)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=self.settings, confirmed=True), "normal")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertIsNone(await startup.legacy.load())
+        self.assertIsNone(await startup.incidents.current_incident())
+        evidence = await startup.incidents.snapshot()
+        self.assertEqual(evidence["archives"][0]["evidence"]["missing"],
+                         ["checkpoint", "restoration"])
+        self.assertIn(preview.incident_id, evidence["repairs"])
+
+    async def test_missing_settings_accept_live_without_register_writes(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture()
+        preview = await repair.preview(mode=4)
+        async def no_write(*args):
+            raise AssertionError("Accepting unchanged live settings must not write")
+        bus.write = no_write
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.settings, confirmed=True), "normal")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+
+    async def test_missing_settings_failed_write_resumes_original_approval(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture()
+        preview = await repair.preview(mode=4)
+        original_write = bus.write
+        async def fail(address, value):
+            raise TransportError("Injected communication failure")
+        bus.write = fail
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=self.settings, confirmed=True)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(await startup.incidents.prepared_settings(
+            await startup.incidents.current_incident()), (4, self.settings))
+        # Recreate the runtime and recover the same persisted approval.
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = MissingSettingsRepair(startup, (1,), verify_power)
+        preview2 = await repair.preview(mode=4)
+        self.assertEqual(preview2.incident_id, preview.incident_id)
+        self.assertEqual(preview2.settings, self.settings)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=preview.settings, confirmed=True)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                                           confirmed=True), "normal")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+
+    async def test_missing_settings_does_not_discard_surviving_obligation(self):
+        journals, startup, bus, switch, repair = await self.missing_repair_fixture()
+        legacy = [asdict(zone) for zone in self.settings]
+        await journals.legacy.save(legacy)
+        with self.assertRaises(RepairError):
+            await repair.preview(mode=4)
+        self.assertEqual(await startup.legacy.load(), legacy)
+        self.assertIsNone(await startup.incidents.current_incident())
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_missing_settings_rejects_stale_preview_and_pending_power(self):
+        journals, startup, bus, switch, repair = await self.missing_repair_fixture()
+        preview = await repair.preview(mode=4)
+        with self.assertRaises(RepairError):
+            await repair.apply("stale", mode=4, settings=self.settings, confirmed=True)
+        # Recreate valid evidence after preview: must not overwrite it.
+        await startup.checkpoints.store.create_missing({"checkpoint": None})
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=self.settings, confirmed=True)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_missing_settings_repair_requires_confirmed_power(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture()
+        async def unconfirmed():
+            return False
+        repair.verify_power = unconfirmed
+        with self.assertRaises(RepairError):
+            await repair.preview(mode=4)
+        self.assertIsNone(await startup.incidents.current_incident())
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
