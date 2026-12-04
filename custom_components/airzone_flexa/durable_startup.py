@@ -47,13 +47,20 @@ class DurableStartup:
                     now = self.power.clock()
                     guard.invalidate(now)
                     guard.observe_switch(now, "unknown")
-                marker = await self.journal.raw_marker()
+                try:
+                    marker = await self.journal.raw_marker()
+                except (RuntimeError, ValueError, KeyError, TypeError):
+                    if self.inventory is not None and await self.inventory.global_recovery_active():
+                        return "global_recovery"
+                    raise
                 incoherent = marker is not None and marker.get("incoherent") is True
                 # Check raw identity before pending(), which deliberately raises
                 # on a mismatched switch. Never send ON to an unapproved switch.
                 if (marker is not None
                         and (marker["pending"] or incoherent or self.inventory is not None)
                         and marker["switch_id"] != self.journal.switch_id):
+                    if self.inventory is not None and await self.inventory.global_recovery_active():
+                        return "global_recovery"
                     return "switch_intervention"
                 pending = await self.journal.pending()
                 if incoherent:
@@ -87,6 +94,11 @@ class DurableStartup:
                 # A known electrical obligation has already received its ON
                 # attempt. Only now require the remaining inventory to be intact.
                 if self.inventory is not None:
+                    if await self.inventory.global_recovery_active():
+                        if unconfirmed:
+                            self.retryable = True
+                            return "power_recovery_required"
+                        return "global_recovery"
                     await self.inventory.validate()
                     if await self.incidents.history_review_required():
                         # Lost approvals cannot be inferred from surviving snapshots.

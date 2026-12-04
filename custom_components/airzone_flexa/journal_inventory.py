@@ -36,6 +36,15 @@ class JournalInventory:
         return VerifiedStore(self.hass, 1, f"airzone_flexa.{self.entry_id}.{suffix}",
                              require_existing=require_existing)
 
+    async def global_recovery_active(self):
+        # Optional for existing installations, but any existing record blocks
+        # narrow recovery and new cuts. Unreadable records fail closed.
+        return await self._store("global_recovery").async_load() is not None
+
+    async def require_no_global_recovery(self):
+        if await self.global_recovery_active():
+            raise StorageError("Independent global recovery must be resolved first")
+
     def _manifest(self, phase):
         return {"controller_id": self.controller_id, "phase": phase,
                 "journals": list(JOURNALS)}
@@ -49,6 +58,7 @@ class JournalInventory:
         if confirmed_new is not True:
             raise ValueError("Explicit new installation required")
         async with self.lock:
+            await self.require_no_global_recovery()
             manifest = self._store("inventory")
             stores = {name: self._store(name) for name in JOURNALS}
             for store in (manifest, *stores.values()):
@@ -112,6 +122,7 @@ class JournalInventory:
                 and self._valid_repair_evidence(manifest["repair_evidence"]))
 
     async def _validate_manifest(self):
+        await self.require_no_global_recovery()
         manifest = await self._store("inventory", require_existing=True).async_load()
         if not self.is_ready_manifest(manifest):
             raise StorageError("Critical journal inventory incomplete or mismatched")

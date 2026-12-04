@@ -148,30 +148,38 @@ class GlobalRecoveryInspector:
             return JournalObservation(name, "invalid_payload", "invalid_structure", raw)
         return JournalObservation(name, status, detail, raw, pending)
 
+    def scope(self):
+        return {"entry_id": self.inventory.entry_id,
+                "controller_id": self.inventory.controller_id,
+                "switch_id": self.startup.journal.switch_id,
+                "zones": list(self.startup.checkpoints.identity["zones"])}
+
     async def inspect(self):
         power_lock = (nullcontext() if self.startup.power is None
                       else self.startup.power.lock)
         async with self.startup.lock, power_lock:
-            manager = self.startup.manager
-            if ("startup" not in manager.suspension_reasons
-                    or manager.maintenance_owner is not None):
-                raise RepairError("Blocked startup required")
-            await manager.drain()
-            observations = []
-            for name, store in self.stores.items():
-                async with store.lock:
-                    observations.append(await store.hass.async_add_executor_job(
-                        self._observe, name, store))
-            # Inaccessible and oversized evidence cannot be approved or
-            # compared safely. Other statuses retain exact bytes or absence.
-            token = None
-            if all(j.status not in ("inaccessible", "oversized") for j in observations):
-                evidence = {"entry_id": self.inventory.entry_id,
-                    "controller_id": self.inventory.controller_id,
-                    "switch_id": self.startup.journal.switch_id,
-                    "zones": self.startup.checkpoints.identity["zones"],
-                    "journals": [{"name": j.name, "status": j.status,
-                        "detail": j.detail, "digest": j.digest} for j in observations]}
-                token = hashlib.sha256(json.dumps(evidence, sort_keys=True,
-                    separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-            return GlobalRecoveryDiagnosis(tuple(observations), token)
+            return await self.inspect_locked()
+
+    async def inspect_locked(self):
+        """Caller holds startup and power locks; never release between archive checks."""
+        manager = self.startup.manager
+        if ("startup" not in manager.suspension_reasons
+                or manager.maintenance_owner is not None):
+            raise RepairError("Blocked startup required")
+        await manager.drain()
+        observations = []
+        for name, store in self.stores.items():
+            async with store.lock:
+                observations.append(await store.hass.async_add_executor_job(
+                    self._observe, name, store))
+        token = None
+        if all(j.status not in ("inaccessible", "oversized") for j in observations):
+            token = diagnosis_token(self.scope(), observations)
+        return GlobalRecoveryDiagnosis(tuple(observations), token)
+
+
+def diagnosis_token(scope, observations):
+    evidence = {**scope, "journals": [{"name": j.name, "status": j.status,
+                "detail": j.detail, "digest": j.digest} for j in observations]}
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()

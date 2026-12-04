@@ -21,6 +21,7 @@ from custom_components.airzone_flexa.power_journal_repair import PowerJournalRep
 from custom_components.airzone_flexa.incident_journal_repair import IncidentJournalRepair
 from custom_components.airzone_flexa.inventory_repair import InventoryRepair
 from custom_components.airzone_flexa.global_recovery_diagnosis import GlobalRecoveryInspector, MAX_DIAGNOSTIC_BYTES
+from custom_components.airzone_flexa.global_recovery_record import GlobalRecoveryRecord
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -3397,3 +3398,135 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(switch.calls, [])
         self.assertEqual(bus.words[259], 230)
         self.assertTrue(startup.manager.suspended)
+
+    async def test_global_archive_total_loss_is_independent_and_survives_restart(self):
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        diagnosis = await archive.inspector.inspect()
+        with self.assertRaises(RepairError):
+            await archive.archive(diagnosis.token)
+        self.assertFalse(archive.store.path.exists())
+        record = await archive.archive(diagnosis.token, confirmed=True)
+        self.assertEqual(record["phase"], "archived")
+        self.assertEqual([j["status"] for j in record["evidence"]], ["missing"] * 5)
+        self.assertTrue(all(j["bytes"] is None for j in record["evidence"]))
+        self.assertEqual([p.name for p in archive.store.path.parent.iterdir()],
+                         [archive.store.path.name])
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        self.assertEqual(await GlobalRecoveryRecord(startup).load(), record)
+        with self.assertRaises(StorageError):
+            await startup.inventory.provision_new(switch_id=self.switch_id,
+                                                   confirmed_new=True)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_global_archive_exact_bytes_stale_and_duplicate_refused(self):
+        journals = await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        raw = b'\xff{"repairs":'
+        await asyncio.to_thread(journals.incidents.storage.path.write_bytes, raw)
+        await asyncio.to_thread(journals.legacy.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        old = await archive.inspector.inspect()
+        await asyncio.to_thread(journals.incidents.storage.path.write_bytes, b'{')
+        with self.assertRaises(RepairError):
+            await archive.archive(old.token, confirmed=True)
+        self.assertFalse(archive.store.path.exists())
+        await asyncio.to_thread(journals.incidents.storage.path.write_bytes, raw)
+        current = await archive.inspector.inspect()
+        record = await archive.archive(current.token, confirmed=True)
+        for observation, evidence in zip(current.journals, record["evidence"]):
+            self.assertEqual(evidence["digest"], observation.digest)
+            self.assertEqual(None if evidence["bytes"] is None else
+                base64.b64decode(evidence["bytes"]), observation.raw)
+        with self.assertRaises(RepairError):
+            await archive.archive(current.token, confirmed=True)
+        self.assertEqual(await archive.load(), record)
+        self.assertEqual(await asyncio.to_thread(journals.incidents.storage.path.read_bytes), raw)
+        self.assertFalse(journals.legacy.store.path.exists())
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_global_archive_failed_write_and_concurrent_confirmation(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        journals = await self.provision_inventory()
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        diagnosis = await archive.inspector.inspect()
+        def fail_archive(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist global archive")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_archive):
+            with self.assertRaises(StorageError):
+                await archive.archive(diagnosis.token, confirmed=True)
+        self.assertIsNone(await archive.load())
+        results = await asyncio.gather(
+            archive.archive(diagnosis.token, confirmed=True),
+            GlobalRecoveryRecord(startup).archive(diagnosis.token, confirmed=True),
+            return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, dict) for r in results), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        self.assertFalse(journals.incidents.storage.path.exists())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_archive_blocks_narrow_repairs_even_after_peers_reappear(self):
+        journals = await self.provision_inventory()
+        checkpoint = await self.seed_checkpoint("minimum")
+        await journals.legacy.save([asdict(z) for z in self.settings])
+        path = journals.incidents.storage.path
+        original = await asyncio.to_thread(path.read_bytes)
+        await asyncio.to_thread(path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        diagnosis = await archive.inspector.inspect()
+        await archive.archive(diagnosis.token, confirmed=True)
+        await asyncio.to_thread(path.write_bytes, original)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify():
+            return True
+        with self.assertRaises(StorageError):
+            await ConflictingSettingsRepair(startup, (1,), verify).preview(mode=4)
+        with self.assertRaises(StorageError):
+            await InventoryRepair(startup).preview()
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), checkpoint.export())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_archive_keeps_matching_on_priority_and_rejects_tampering(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        record = await archive.archive((await archive.inspector.inspect()).token,
+                                       confirmed=True)
+        startup, bus, switch = self.strict_startup()
+        switch.enabled = False
+        self.assertEqual(await startup.run(), "global_recovery")
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        archive = GlobalRecoveryRecord(startup)
+        self.assertEqual(await archive.load(), record)
+        altered = await archive.load()
+        altered["evidence"][1]["bytes"] = base64.b64encode(b"altered").decode()
+        await archive.store.async_save(altered)
+        with self.assertRaises(StorageError):
+            await archive.load()
+        self.assertEqual(await startup.retry(), "global_recovery")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [True])
+        self.assertEqual(bus.words[259], 230)

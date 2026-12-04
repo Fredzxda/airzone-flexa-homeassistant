@@ -52,6 +52,7 @@ class InventoryRepair:
                     or self.manager.maintenance_owner is not None):
                 raise RepairError("Blocked startup required")
             await self.manager.drain()
+            await self.inventory.require_no_global_recovery()
             yield
 
     async def _damage(self):

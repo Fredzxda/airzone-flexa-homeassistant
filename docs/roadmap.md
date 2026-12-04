@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `4082968` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 123 real-storage
+Updated 2026-12-04. Baseline: `834a7ce` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 127 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -63,8 +63,12 @@ requiring a valid peer, classify envelope/payload/identity faults, retain known
 matching ON evidence, and bind the diagnosis to entry/controller/switch/zones.
 No repair or hardware action is authorized by the diagnostic alone. Oversized
 or inaccessible evidence has no comparison token; a safe archival/access
-strategy is still required. Next: independent durable recovery record, guarded
-reconstruction and explicit settings reconciliation, then native UI routing.
+strategy is still required. The independent record now captures all five exact byte observations with
+explicit confirmation and verified read-back, and prevents ordinary startup or
+narrow repairs from bypassing the archive. Known matching pending ON remains
+first. Next: guarded electrical resolution, reconstruction and explicit settings
+reconciliation, then native UI routing. The archived phase cannot yet complete
+or retire itself; this is intentionally a development-only increment.
 
 Provide an explicit recovery workflow that inventories all five critical files,
 distinguishes missing, malformed, incompatible and inaccessible evidence, and
