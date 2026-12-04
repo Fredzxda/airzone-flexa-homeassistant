@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `72ffa77` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 119 real-storage
+Updated 2026-12-04. Baseline: `83cbb08` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 121 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -18,7 +18,7 @@ or verified on physical hardware.
 - [x] Missing or incomplete inventory (complete readable peer set).
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
-- [ ] Persistent multiple-incident handling and priority coordination (first increment, clean identity changes and matching ON priority validated at `0466235`; durable electrical revision validated at `7415cb4`; incompatible saved approval review validated at `fbe50e3`; single-use retry confirmations and concurrent-flow tests validated at `72ffa77`; electrical transition fault matrices added, pending CI; final settings-transition and scope review still open).
+- [ ] Persistent multiple-incident handling and priority coordination (first increment, clean identity changes and matching ON priority validated at `0466235`; durable electrical revision validated at `7415cb4`; incompatible saved approval review validated at `fbe50e3`; single-use retry confirmations and concurrent-flow tests validated at `72ffa77`; electrical transition fault matrices validated at `83cbb08`; settings transition fault matrices added, pending CI; final scope review still open).
 - [ ] Combined journal damage and global recovery.
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
