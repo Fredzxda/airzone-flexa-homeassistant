@@ -1,0 +1,135 @@
+# Native integration roadmap
+
+Updated 2026-12-04. Baseline: `855a797` on `dev/native-integration`.
+CI baseline: 263 unit tests, 23 conventional integration tests, 99 real-storage
+integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
+for implemented behavior and limitations.
+
+## Recovery work
+
+Checked means validated within the existing component/test scope, not deployed
+or verified on physical hardware.
+
+- [x] Missing settings journals.
+- [x] Malformed settings journals.
+- [x] Conflicting settings obligations.
+- [x] Missing or malformed electrical journal.
+- [x] Missing or malformed incident journal.
+- [x] Missing or incomplete inventory (complete readable peer set).
+- [x] Bounded automatic retry of transient failures.
+- [ ] Reuse settings from a checkpoint associated with a previous switch.
+- [ ] Persistent multiple-incident handling and priority coordination.
+- [ ] Combined journal damage and global recovery.
+- [ ] Complete native Home Assistant Repairs workflows and routing.
+
+## Priority 1 — Reuse prior-switch settings
+
+Treat historical settings as candidates, not as executable recovery checkpoints.
+Verify controller identity, configured zones, operating mode, limits and settings
+structure independently of the obsolete switch identity. Show source provenance
+and require a fresh explicit approval. Preserve original evidence; never
+rebind an old electrical authorization or replay its recovery stage automatically.
+Reject foreign controllers, incomplete zones, incompatible modes or limits.
+Preserve existing saved approvals where safe; never silently replace them.
+
+Acceptance: real-storage and unit tests for replacement/removal of a switch,
+valid and invalid candidates, stale evidence, restart during approval and
+restoration, verified retirement and zero unintended electrical commands.
+After verified settings recovery the new switch must still satisfy fresh
+requalification before OFF is permitted.
+
+## Priority 2 — Concurrent incidents and durable obligations
+
+Replace the single-active-incident bottleneck with a durable representation of
+independent unresolved incidents (or an equivalent durable queue with explicit
+ownership and dependency tracking). Preserve incident identities, evidence,
+archives, approvals and partial completion. Define migration of the existing
+single-active format, without discarding existing records. Electrical obligations
+take priority over register restoration, while resolving one incident must not
+close unrelated incidents or grant new power-cut authorization.
+
+Acceptance: a switch change or missing power journal while a settings incident
+with a saved approval is active; an existing history-loss hold; multiple
+simultaneous incidents; interruptions at each persisted transition; stale UI
+approvals and concurrent requests; archive or storage failure. Known matching
+pending ON remains first, never send ON to an unapproved entity. After the
+electrical issue is resolved, resume compatible existing approvals or require a
+fresh explicit review if their scope has changed. Retain all other obligations.
+
+## Priority 3 — Global recovery from combined journal damage
+
+Provide an explicit recovery workflow that inventories all five critical files,
+distinguishes missing, malformed, incompatible and inaccessible evidence, and
+does not require another damaged journal to have already been repaired.
+Use an independently durable recovery record when the ordinary incident journal
+cannot be trusted. Preserve recoverable original bytes, valid surviving payloads
+and identifiable obligations; persist approval and progress before side effects.
+Refuse ambiguous identity or unsupported formats until safely resolved; never
+equate missing data with an empty journal. If data are genuinely lost, require
+verified physical power/controller identity and fresh approval of complete zone
+settings. Never silently create a new installation over an existing entry.
+Retain existing read-back and atomic persistence safeguards.
+
+Sequence: inventory and archive -> resolve known electrical obligations /
+explicit manual restoration -> rebuild the required storage structures ->
+reconcile approvals and select settings -> restore and verify -> retire only
+resolved obligations -> normal or degraded operation as appropriate.
+
+Acceptance: combinations of missing/corrupt power, checkpoint, restoration,
+incidents and inventory; complete/partial interrupted initialization; total
+loss; readable surviving obligations; unknown schema and mismatched identity;
+storage unavailable or failing during repair; interruption at every durable
+transition. Exercise representative combinations and a cross-journal fault
+matrix using real HA Store. Demonstrate that repair dependencies do not form
+a circular wait once the necessary physical and storage conditions are met.
+No required manual deletion of .storage files or integration reinstall.
+
+## Priority 4 — Finish native Repairs
+
+Validated component-level flows: issue bridge and retry, inventory reconstruction,
+incident journal reconstruction and follow-up review, conflicting/missing
+settings selection, electrical journal reconstruction, switch identity repair.
+These flows require extension where the three new priorities alter their scope.
+
+Remaining: manual power confirmation (including no configured switch), interrupted
+preparation and legacy-only obligations, safe handling of stopped operating
+mode (never change mode implicitly), automatic classification and publication
+of all actionable states, combined-damage and multi-incident UI integration.
+Keep human-readable diagnostics when a physical prerequisite is absent.
+Stale dialogs, issue dismissal and failed repair must never clear obligations.
+Validate native flow serialization, translations (description XOR fix_flow),
+actual frontend display, issue lifecycle and restart/unload behavior.
+
+## Subsequent integration milestones
+
+- Assemble config entry runtime, strict inventory lifecycle, trusted identity
+  verification and HA switch/service adapters; wire recovery and Repairs
+  lifecycle, passive observations, optional notifications and persisted statistics.
+- Build a six-zone Modbus TCP Flexa simulator and system tests with fault injection,
+  real HA services and lifecycle, normal traffic measurement and recovery timings.
+- Validate on the actual Flexa hardware only after explicit user approval; prepare
+  migration, documentation and release review before any merge to main.
+
+## Non-negotiable safeguards / release gate
+
+- Switch and notifications remain optional.
+- No new periodic Modbus polling for recovery supervision. Reuse normal
+  observations and bounded recovery operations. Ordinary reads stay burst-only,
+  without automatic fallback to individual reads.
+- No new OFF during interrupted recovery or repair. A matching known pending ON
+  may be restored with the existing guards; a replacement requires explicit
+  identity/action approval. Requalification requires stable ON for 30 seconds
+  and two fresh successful presence reads, plus clear obligations.
+- Separate functional recovery from electrical qualification. When safely
+  verified, degraded normal control is preferable to a permanent lockout.
+- Every blocked state needs a documented safe next action, even if it is waiting
+  for physical repair, identity verification or writable storage. No promise of
+  normal control if safety cannot be established; no bypass of safeguards.
+- Preserve original settings/approvals and evidence, serialize operations,
+  reject stale approvals, and verify persisted state and relevant registers
+  before clearing obligations.
+- Unit, integration, real-storage, simulator/system tests, HACS and hassfest
+  must pass within their respective scopes before release. Component CI is
+  not a substitute for full runtime, frontend or hardware validation.
+- Work on dev/native-integration only; no main changes or live HA installation
+  changes without separate explicit approval.
