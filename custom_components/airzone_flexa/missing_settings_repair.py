@@ -1,13 +1,13 @@
-"""Explicit recovery of missing settings journals, with durable user approval.
+"""Repair absent or malformed settings journals with durable approval.
 
-Only absent checkpoint/restoration files may be recreated here. Never infer
-power obligations, replace a corrupt file, discard a surviving obligation or
-clear another incident. The runtime must serialize all journal mutations.
+Never infer power obligations or discard surviving obligations.
+Runtime must serialize all journal mutations.
 """
+import base64
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 
-from .verified_store import MissingJournalError
+from .verified_store import CorruptJournalError, MissingJournalError
 from .repair_settings import RepairError, SettingsRepair
 from .durable_settings_repair import DurableSettingsRepair
 from .registers import ENABLED_MASK, NIGHT_MASK
@@ -19,6 +19,7 @@ class MissingSettingsPreview:
     missing: tuple[str, ...]
     mode: int
     settings: tuple
+    corrupt: tuple[str, ...] = ()
 
 
 class MissingSettingsRepair:
@@ -44,20 +45,22 @@ class MissingSettingsRepair:
                 and marker["switch_id"] == self.startup.journal.switch_id
                 and await self.verify_power() is True)
 
-    async def _missing(self):
+    async def _damage(self):
         await self.startup.inventory.validate_manifest()
         if not await self._power_confirmed():
             raise RepairError("Electrical safety not confirmed")
-        missing = []
+        damage = {}
         for name, (store, empty) in self.stores.items():
             try:
                 payload = await store.async_load()
             except MissingJournalError:
-                missing.append(name)
+                damage[name] = None
+            except CorruptJournalError:
+                damage[name] = base64.b64encode(await store.read_corrupt()).decode("ascii")
             else:
                 if payload != empty:
                     raise RepairError(f"Surviving settings obligation: {name}")
-        return tuple(missing)
+        return damage
 
     @asynccontextmanager
     async def _owned(self):
@@ -91,78 +94,108 @@ class MissingSettingsRepair:
         if active is None:
             if incident_id is not None:
                 raise RepairError("Stale intervention")
-            return None, ()
+            return None, {}
         evidence = active["evidence"]
         missing = evidence.get("missing")
+        corrupt = evidence.get("corrupt", {})
         if (active["reason"] != "invalid_settings"
                 or evidence.get("kind") != "missing_settings"
-                or not isinstance(missing, list) or not missing
+                or not isinstance(missing, list)
+                or not isinstance(corrupt, dict)
+                or not (missing or corrupt)
                 or missing != [name for name in self.stores if name in missing]
+                or set(corrupt) - set(self.stores)
+                or set(missing) & set(corrupt)
+                or any(not isinstance(value, str) for value in corrupt.values())
                 or (incident_id is not None and active["incident_id"] != incident_id)):
             raise RepairError("Separate or stale intervention")
+        for value in corrupt.values():
+            try:
+                raw = base64.b64decode(value, validate=True)
+            except ValueError as err:
+                raise RepairError("Invalid archived journal bytes") from err
+            if len(raw) > 1024 * 1024:
+                raise RepairError("Archived journal too large")
         incident = await self.incidents.current_incident()
         if incident is None or incident.incident_id != active["incident_id"]:
             raise RepairError("Intervention changed")
-        return incident, tuple(missing)
+        return incident, {name: None if name in missing else corrupt[name]
+                          for name in self.stores if name in missing or name in corrupt}
+
+    @staticmethod
+    def _unchanged_subset(current, original):
+        return all(name in original and original[name] == value
+                   for name, value in current.items())
 
     async def preview(self, *, mode):
-        """Present live candidate values; never write registers or recreate files."""
+        """Present live candidate values; never write registers or repair files."""
         async with self._owned() as (owner, _):
-            missing = await self._missing()
-            incident, original_missing = await self._incident()
+            damage = await self._damage()
+            incident, original_damage = await self._incident()
             if incident is None:
-                if not missing:
-                    raise RepairError("No missing settings journal")
+                if not damage:
+                    raise RepairError("No missing or corrupt settings journal")
                 live = await self.repair.read_live(owner=owner, mode=mode)
                 incident = await self.incidents.open("invalid_settings",
-                    {"kind": "missing_settings", "missing": list(missing)})
-                original_missing = missing
+                    {"kind": "missing_settings",
+                     "missing": [name for name, value in damage.items() if value is None],
+                     "corrupt": {name: value for name, value in damage.items() if value is not None}})
+                original_damage = damage
             else:
                 prepared = await self.incidents.prepared_settings(incident)
                 if prepared is not None:
-                    # An interrupted repair must resume the original approval.
                     saved_mode, live = prepared
-                    if saved_mode != mode or not set(missing) <= set(original_missing):
+                    if saved_mode != mode or not self._unchanged_subset(damage, original_damage):
                         raise RepairError("Repair evidence changed")
                 else:
-                    if missing != original_missing:
+                    if damage != original_damage:
                         raise RepairError("Repair evidence changed")
                     live = await self.repair.read_live(owner=owner, mode=mode)
-            return MissingSettingsPreview(incident.incident_id, original_missing, mode, live)
+            return MissingSettingsPreview(incident.incident_id,
+                tuple(name for name, value in original_damage.items() if value is None),
+                mode, live,
+                tuple(name for name, value in original_damage.items() if value is not None))
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False):
-        """Save explicit approval, apply final settings, recreate only missing files."""
         if confirmed is not True:
             raise RepairError("Explicit user confirmation required")
         async with self._owned() as (owner, outcome):
-            incident, original_missing = await self._incident(incident_id)
+            incident, original_damage = await self._incident(incident_id)
             if incident is None:
                 raise RepairError("Stale intervention")
-            missing = await self._missing()
+            damage = await self._damage()
             prepared = await self.incidents.prepared_settings(incident)
             if prepared is None:
-                if settings is None or missing != original_missing:
+                if settings is None or damage != original_damage:
                     raise RepairError("Approval or evidence missing")
-                # Revalidate live limits and mode before accepting a new plan.
                 settings = tuple(settings)
                 await self.repair._validate(owner, settings, mode)
             else:
                 if (mode != prepared[0] or settings is not None
-                        or not set(missing) <= set(original_missing)):
+                        or not self._unchanged_subset(damage, original_damage)):
                     raise RepairError("Resume the saved approval without changes")
             await self.durable.restore(incident, owner=owner, mode=mode, settings=settings)
             prepared = await self.incidents.prepared_settings(incident)
             if prepared is None or prepared[0] != mode:
                 raise RepairError("Saved approval missing")
-            missing = await self._missing()
-            if not set(missing) <= set(original_missing):
-                raise RepairError("Additional journal disappeared")
-            for name in missing:
+            damage = await self._damage()
+            if not self._unchanged_subset(damage, original_damage):
+                raise RepairError("Journal damage changed")
+            snapshot = await self.incidents.snapshot()
+            active = snapshot["active"]
+            if (active is None or active["incident_id"] != incident.incident_id
+                    or active not in snapshot["archives"]
+                    or (await self._incident(incident_id))[1] != original_damage):
+                raise RepairError("Original evidence not durably archived")
+            for name, encoded in damage.items():
                 store, empty = self.stores[name]
-                await store.create_missing(empty)
+                if encoded is None:
+                    await store.create_missing(empty)
+                else:
+                    await store.replace_corrupt(empty, expected=base64.b64decode(encoded, validate=True))
             await self.startup.inventory.validate()
-            if await self._missing():
-                raise RepairError("Settings journals still missing")
+            if await self._damage():
+                raise RepairError("Damaged settings journals remain")
             live = await self.repair.read_live(owner=owner, mode=mode)
             def relevant(z):
                 return (z.zone, z.minimum, z.maximum, z.target,
@@ -174,6 +207,4 @@ class MissingSettingsRepair:
                 raise RepairError("Approval changed")
             await self.incidents.clear(incident, verified=True)
             outcome["resolved"] = True
-        # Keep startup suspended until the ordinary startup coordinator has
-        # re-read every journal. Do not remove unrelated health suspension.
         return await self.startup.retry()

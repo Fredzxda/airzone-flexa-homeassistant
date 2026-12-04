@@ -19,6 +19,10 @@ class MissingJournalError(StorageError):
     """An expected journal is absent, rather than unreadable."""
 
 
+class CorruptJournalError(StorageError):
+    """Malformed JSON bytes, not a filesystem or envelope error."""
+
+
 def _unique_pairs(pairs):
     result = {}
     for key, value in pairs:
@@ -48,17 +52,24 @@ class VerifiedStore:
         self.path = Path(self._store.path)
         self.lock = asyncio.Lock()
 
-    def _read_disk(self):
+    def _read_raw(self):
         try:
-            with self.path.open(encoding="utf-8") as file:
-                envelope = json.load(file, object_pairs_hook=_unique_pairs,
-                                     parse_constant=_reject_constant)
+            return self.path.read_bytes()
         except FileNotFoundError as err:
             if self.require_existing:
                 raise MissingJournalError(f"Missing critical journal: {self.key}") from err
             return None
-        except (OSError, ValueError) as err:
+        except OSError as err:
             raise StorageError(f"Unreadable critical journal: {self.key}") from err
+
+    def _decode(self, raw):
+        if raw is None:
+            return None
+        try:
+            envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs,
+                                  parse_constant=_reject_constant)
+        except ValueError as err:
+            raise CorruptJournalError(f"Malformed critical journal JSON: {self.key}") from err
         if (not isinstance(envelope, dict)
                 or type(envelope.get("version")) is not int
                 or envelope["version"] != self.version
@@ -68,6 +79,34 @@ class VerifiedStore:
                 or not isinstance(envelope.get("data"), dict)):
             raise StorageError(f"Invalid critical journal envelope: {self.key}")
         return envelope["data"]
+
+    def _read_disk(self):
+        return self._decode(self._read_raw())
+
+    def _corrupt_bytes(self):
+        raw = self._read_raw()
+        try:
+            self._decode(raw)
+        except CorruptJournalError:
+            if len(raw) > 1024 * 1024:
+                raise StorageError("Corrupt journal too large for inline archive")
+            return raw
+        raise StorageError(f"Journal no longer malformed: {self.key}")
+
+    async def read_corrupt(self):
+        async with self.lock:
+            return await self.hass.async_add_executor_job(self._corrupt_bytes)
+
+    async def replace_corrupt(self, data, *, expected):
+        """Caller has durably archived exact bytes and approved replacement."""
+        if not self.require_existing or not isinstance(expected, bytes):
+            raise StorageError("Strict journal and original bytes required")
+        async with self.lock:
+            self.require_writable()
+            actual = await self.hass.async_add_executor_job(self._corrupt_bytes)
+            if actual != expected:
+                raise StorageError(f"Corrupt journal changed: {self.key}")
+            await self._save_payload(data)
 
     async def async_load(self):
         async with self.lock:

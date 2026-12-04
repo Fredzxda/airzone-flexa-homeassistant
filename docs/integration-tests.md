@@ -175,3 +175,26 @@ surviving obligations; corrupt files, missing power/incident/inventory,
 conflicting obligations, unsupported mode, partial repair UI and automatic
 retry scheduling remain separate work. The runtime must supply actual
 controller identity verification and serialize cross-journal operations.
+
+## Malformed settings journal repair
+
+Extend missing-settings repair to syntactically malformed JSON (including
+invalid UTF-8, duplicate keys and empty files). Differentiate malformed bytes
+from filesystem I/O failures and valid JSON with an unsupported or mismatched
+envelope: the latter are not eligible for this replacement path. Preview
+captures exact bytes in base64 in the persistent incident evidence (limit
+1 MiB per malformed journal). Explicit approval archives that evidence before
+Modbus writes. After verified settings repair, compare the current malformed
+bytes with the archived bytes before atomic replacement. A changed file,
+new damage or surviving nonempty obligation blocks this path. Resume an
+interrupted approved repair with the same settings and evidence; already
+repaired empty journals need not be replaced again. Six additional disk TI
+cover exact binary archive, changed evidence, replacement failure and
+recreation, combined missing/empty journal, unsupported envelope and
+surviving obligation. No electrical commands are issued. External file
+changes outside the owning runtime between final comparison and atomic
+replacement are not serialized; runtime must own all mutations. Larger
+malformed files, valid JSON with invalid payloads or envelopes, missing or
+corrupt power/incident/inventory files and conflicting settings need separate
+explicit repair paths. Archive copies live in the incidents journal, not an
+independent backup. Native Repairs UI remains unimplemented.

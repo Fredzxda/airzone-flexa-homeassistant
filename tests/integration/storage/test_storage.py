@@ -1,5 +1,6 @@
 """Real HA Core and Store, isolated temporary config directories, no hardware."""
 import asyncio
+import base64
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -926,3 +927,116 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.words[259], 230)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def corrupt_repair_fixture(self, *, suffix="checkpoint", raw=b'{"version":1,"data":'):
+        await self.provision_inventory()
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.{suffix}"
+        await asyncio.to_thread(path.write_bytes, raw)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = MissingSettingsRepair(startup, (1,), verify_power)
+        return path, startup, bus, switch, repair
+
+    async def test_corrupt_settings_archived_exactly_before_replacement(self):
+        raw = b'\xff{"damaged":'
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture(raw=raw)
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.corrupt, ("checkpoint",))
+        self.assertEqual(preview.missing, ())
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=self.settings, confirmed=True), "normal")
+        evidence = await startup.incidents.snapshot()
+        encoded = evidence["archives"][0]["evidence"]["corrupt"]["checkpoint"]
+        self.assertEqual(base64.b64decode(encoded), raw)
+        self.assertEqual(await self.disk_data("checkpoint"), {"checkpoint": None})
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+
+    async def test_changed_corrupt_bytes_refuse_stale_approval(self):
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture()
+        preview = await repair.preview(mode=4)
+        changed = b'{"changed":'
+        await asyncio.to_thread(path.write_bytes, changed)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=self.settings, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), changed)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_corrupt_settings_replacement_failure_retains_approval(self):
+        raw = b'{"broken":'
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture(
+            suffix="restoration", raw=raw)
+        preview = await repair.preview(mode=4)
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_replacement(path, *args, **kwargs):
+            if str(path).endswith(".restoration"):
+                raise WriteError("Cannot replace malformed settings")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_replacement):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.incident_id, mode=4,
+                                   settings=self.settings, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 220)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = MissingSettingsRepair(startup, (1,), verify_power)
+        resumed = await repair.preview(mode=4)
+        self.assertEqual(resumed.incident_id, preview.incident_id)
+        self.assertEqual(resumed.settings, self.settings)
+        self.assertEqual(await repair.apply(resumed.incident_id, mode=4,
+                                           confirmed=True), "normal")
+        evidence = await startup.incidents.snapshot()
+        self.assertEqual(base64.b64decode(
+            evidence["archives"][0]["evidence"]["corrupt"]["restoration"]), raw)
+        self.assertIsNone(await startup.legacy.load())
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_missing_and_corrupt_settings_repaired_together(self):
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture(raw=b"")
+        legacy = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.restoration"
+        await asyncio.to_thread(legacy.unlink)
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.missing, ("restoration",))
+        self.assertEqual(preview.corrupt, ("checkpoint",))
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.settings, confirmed=True), "normal")
+        evidence = await startup.incidents.snapshot()
+        self.assertEqual(evidence["archives"][0]["evidence"]["corrupt"]["checkpoint"], "")
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertIsNone(await startup.legacy.load())
+        self.assertEqual(switch.calls, [])
+
+    async def test_corrupt_repair_does_not_replace_unsupported_envelope(self):
+        raw = b'{"version":99,"key":"airzone_flexa.entry_a.checkpoint","data":{}}'
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture(raw=raw)
+        with self.assertRaises(StorageError):
+            await repair.preview(mode=4)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertIsNone(await startup.incidents.current_incident())
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+
+    async def test_corrupt_repair_refuses_surviving_settings_obligation(self):
+        path, startup, bus, switch, repair = await self.corrupt_repair_fixture()
+        await startup.legacy.save([asdict(zone) for zone in self.settings])
+        with self.assertRaises(RepairError):
+            await repair.preview(mode=4)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), b'{"version":1,"data":')
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
