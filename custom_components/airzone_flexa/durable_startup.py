@@ -4,7 +4,8 @@ from .power import PowerError
 
 
 class DurableStartup:
-    def __init__(self, manager, power, journal, recovery, checkpoints, legacy, incidents):
+    def __init__(self, manager, power, journal, recovery, checkpoints, legacy, incidents,
+                 *, inventory=None):
         self.manager = manager
         self.power = power
         self.journal = journal
@@ -12,6 +13,7 @@ class DurableStartup:
         self.checkpoints = checkpoints
         self.legacy = legacy
         self.incidents = incidents
+        self.inventory = inventory
         self.lock = asyncio.Lock()
 
     async def retry(self):
@@ -67,6 +69,10 @@ class DurableStartup:
                                 or current_marker["switch_id"] != self.journal.switch_id
                                 or await self.journal.pending()):
                             return "power_recovery_required"
+                # A known electrical obligation has already received its ON
+                # attempt. Only now require the remaining inventory to be intact.
+                if self.inventory is not None:
+                    await self.inventory.validate()
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
                 incident = await self.incidents.current_incident()

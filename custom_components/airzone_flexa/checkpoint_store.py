@@ -5,8 +5,9 @@ from .recovery_checkpoint import RecoveryCheckpoint
 
 
 class CheckpointStore:
-    def __init__(self, hass, entry_id, *, controller_id, switch_id, zones):
-        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.checkpoint")
+    def __init__(self, hass, entry_id, *, controller_id, switch_id, zones, require_existing=False):
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.checkpoint",
+                                   require_existing=require_existing)
         self.identity = dict(controller_id=controller_id, switch_id=switch_id,
                              zones=tuple(zones))
         self.lock = asyncio.Lock()

@@ -11,6 +11,7 @@ from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.util.file import WriteError
 from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
+from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
 from tests.fixtures.recovery import Bus
 from custom_components.airzone_flexa.checkpoint_store import CheckpointStore
 from custom_components.airzone_flexa.power_store import PowerStore
@@ -663,3 +664,142 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await startup.checkpoints.load(), saved)
         self.assertEqual(await startup.legacy.load(), legacy)
         self.assertEqual(bus.words[259], 230)
+
+    def inventory(self, hass):
+        return JournalInventory(hass, self.entry_id, controller_id=self.controller_id)
+
+    async def provision_inventory(self):
+        inventory = self.inventory(self.hass)
+        await inventory.provision_new(switch_id=self.switch_id, confirmed_new=True)
+        return inventory.open_journals(switch_id=self.switch_id, zones=(1,))
+
+    def strict_startup(self):
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=self.switch_id, zones=(1,))
+        startup, bus, switch = self.build_disk_startup(hass)
+        startup.inventory = inventory
+        startup.journal = journals.power
+        startup.power.journal = journals.power
+        startup.checkpoints = journals.checkpoints
+        startup.legacy = journals.legacy
+        startup.incidents = journals.incidents
+        # Construct the actual recovery coordinator against the same strict
+        # adapters; no legacy/lazy store can bypass inventory checking.
+        executor = MaintenanceExecutor(startup.manager, journals.legacy,
+                                       sleep=startup.recovery.sleep)
+        startup.recovery = DurableRecovery(startup.manager, startup.power,
+            executor, [1], journals.checkpoints, journals.power,
+            controller_id=self.controller_id, switch_id=self.switch_id,
+            sleep=startup.recovery.sleep)
+        return startup, bus, switch
+
+    async def test_explicit_new_inventory_roundtrip(self):
+        inventory = self.inventory(self.hass)
+        with self.assertRaises(ValueError):
+            await inventory.provision_new(switch_id=self.switch_id)
+        self.assertFalse((self.directory / ".storage").exists())
+        await self.provision_inventory()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "normal")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual((await self.disk_data("inventory"))["phase"], "ready")
+        self.assertEqual((await self.disk_data("inventory"))["journals"], list(JOURNALS))
+        with self.assertRaises(StorageError):
+            await inventory.provision_new(switch_id=self.switch_id, confirmed_new=True)
+
+    async def test_each_missing_file_blocks_without_recreation(self):
+        for suffix in (*JOURNALS, "inventory"):
+            with self.subTest(suffix=suffix):
+                self.entry_id = f"missing_{suffix}"
+                await self.provision_inventory()
+                path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.{suffix}"
+                await asyncio.to_thread(path.unlink)
+                startup, bus, switch = self.strict_startup()
+                with self.assertRaises(StorageError):
+                    await startup.run()
+                self.assertTrue(startup.manager.suspended)
+                self.assertEqual(switch.calls, [])
+                self.assertEqual(bus.words[259], 230)
+                self.assertFalse(path.exists())
+                with self.assertRaises(StorageError):
+                    await self.inventory(self.new_hass()).provision_new(
+                        switch_id=self.switch_id, confirmed_new=True)
+                self.assertFalse(path.exists())
+
+    async def test_pending_power_restored_before_missing_settings_or_inventory(self):
+        for suffix in ("checkpoint", "restoration", "incidents", "inventory"):
+            with self.subTest(suffix=suffix):
+                self.entry_id = f"pending_missing_{suffix}"
+                journals = await self.provision_inventory()
+                await journals.power.mark_pending(True)
+                path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.{suffix}"
+                await asyncio.to_thread(path.unlink)
+                startup, bus, switch = self.strict_startup()
+                with self.assertRaises(StorageError):
+                    await startup.run()
+                self.assertEqual(switch.calls, [True])
+                self.assertFalse(await startup.journal.pending())
+                self.assertTrue(startup.manager.suspended)
+                self.assertFalse(path.exists())
+                self.assertEqual(bus.words[259], 230)
+
+    async def test_missing_power_marker_never_guesses_electrical_obligation(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.power"
+        await asyncio.to_thread(path.unlink)
+        startup, _, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        with self.assertRaises(StorageError):
+            await startup.journal.mark_pending(False)
+        self.assertFalse(path.exists())
+
+    async def test_partial_provisioning_is_not_a_new_installation(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_checkpoint(path, *args, **kwargs):
+            if str(path).endswith(".checkpoint"):
+                raise WriteError("Provisioning interrupted")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await self.provision_inventory()
+        self.assertEqual((await self.disk_data("inventory"))["phase"], "initializing")
+        startup, _, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        with self.assertRaises(StorageError):
+            await self.inventory(self.new_hass()).provision_new(
+                switch_id=self.switch_id, confirmed_new=True)
+
+    async def test_existing_uninventoried_data_is_not_adopted_implicitly(self):
+        saved = await self.seed_checkpoint("minimum")
+        with self.assertRaises(StorageError):
+            await self.inventory(self.hass).provision_new(
+                switch_id=self.switch_id, confirmed_new=True)
+        self.assertEqual(await self.checkpoints(self.new_hass()).load(), saved)
+        self.assertFalse((self.directory / ".storage" /
+                          f"airzone_flexa.{self.entry_id}.inventory").exists())
+
+    async def test_missing_other_journal_after_startup_prevents_new_cut(self):
+        await self.provision_inventory()
+        startup, _, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "normal")
+        # Use a standalone controller with the same strict PowerStore to
+        # isolate persistence authorization from switch-health timing.
+        controller = PowerController(startup.manager, switch, startup.journal)
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.checkpoint"
+        await asyncio.to_thread(path.unlink)
+        with self.assertRaises(StorageError):
+            await controller.restart()
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        self.assertFalse(await startup.journal.pending())
+        self.assertFalse(path.exists())

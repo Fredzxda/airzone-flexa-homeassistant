@@ -4,9 +4,11 @@ from .verified_store import VerifiedStore
 
 
 class PowerStore:
-    def __init__(self, hass, entry_id, switch_id):
-        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.power")
+    def __init__(self, hass, entry_id, switch_id, *, require_existing=False, inventory=None):
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.power",
+                                   require_existing=require_existing)
         self.switch_id = switch_id
+        self.inventory = inventory
         self.lock = asyncio.Lock()
 
     def require_new_cut_allowed(self):
@@ -48,6 +50,8 @@ class PowerStore:
                 raise RuntimeError("Pending power obligation belongs to another switch")
             if data is not None and data.get("incoherent", False):
                 raise RuntimeError("Electrical incoherence must be resolved before a new cut")
+            if pending and self.inventory is not None:
+                await self.inventory.validate()
             await self.store.async_save({"pending": pending, "switch_id": self.switch_id})
 
     async def retire_mismatch(self, *, expected, verified=False):

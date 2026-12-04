@@ -4,9 +4,10 @@ from .verified_store import VerifiedStore
 
 
 class MaintenanceStore:
-    def __init__(self, hass, entry_id):
+    def __init__(self, hass, entry_id, *, require_existing=False):
         self.lock = asyncio.Lock()
-        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.restoration")
+        self.store = VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.restoration",
+                                   require_existing=require_existing)
 
     async def load(self):
         async with self.lock:

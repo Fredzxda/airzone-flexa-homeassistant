@@ -198,7 +198,8 @@ class IncidentStore:
             return await self._load()
 
 
-def create_incident_store(hass, entry_id, *, controller_id):
+def create_incident_store(hass, entry_id, *, controller_id, require_existing=False):
     from .verified_store import VerifiedStore
-    return IncidentStore(VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.incidents"),
+    return IncidentStore(VerifiedStore(hass, 1, f"airzone_flexa.{entry_id}.incidents",
+                                       require_existing=require_existing),
                          controller_id=controller_id)

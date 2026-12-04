@@ -35,10 +35,11 @@ def _canonical(data):
 class VerifiedStore:
     """Keep the standard HA storage envelope, but never trust a cached save."""
 
-    def __init__(self, hass, version, key):
+    def __init__(self, hass, version, key, *, require_existing=False):
         self.hass = hass
         self.version = version
         self.key = key
+        self.require_existing = require_existing
         self._store = Store(hass, version, key, atomic_writes=True)
         self.path = Path(self._store.path)
         self.lock = asyncio.Lock()
@@ -48,7 +49,9 @@ class VerifiedStore:
             with self.path.open(encoding="utf-8") as file:
                 envelope = json.load(file, object_pairs_hook=_unique_pairs,
                                      parse_constant=_reject_constant)
-        except FileNotFoundError:
+        except FileNotFoundError as err:
+            if self.require_existing:
+                raise StorageError(f"Missing critical journal: {self.key}") from err
             return None
         except (OSError, ValueError) as err:
             raise StorageError(f"Unreadable critical journal: {self.key}") from err

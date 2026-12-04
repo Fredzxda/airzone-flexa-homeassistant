@@ -127,3 +127,27 @@ concurrent cross-store mutations remain separate targets. Unconfirmed ON
 with a settings conflict reports the conflict while keeping the electrical
 obligation pending; the future repair UI must display both. Recovery does
 not infer that a saved power_started stage proves a physical power cycle.
+
+## Explicit journal inventory and disappearance detection
+
+JournalInventory provisions the four critical journals with explicit empty
+payloads, writing an initializing inventory first and a ready inventory only
+after successful verified writes. Only trusted new-entry configuration may
+call provision_new with explicit confirmation; any existing or partial
+evidence refuses provisioning. The strict open_journals factory requires
+every journal file to exist and never creates missing files on load/save.
+DurableStartup accepts this inventory and checks it after attempting any
+known, matching pending ON obligation. If the power journal itself is missing,
+no electrical command is inferred. PowerStore checks the inventory before
+saving a new pending marker, but not when clearing a known obligation after ON.
+Seven disk TI cover first setup, each of five missing files, pending ON before
+four types of missing non-power evidence, missing pending power, incomplete
+provisioning, pre-existing uninventoried data, and deletion after startup
+blocking a new cut. Existing low-level adapters keep optional lazy behavior
+for isolated tests and legacy development data; the future real runtime MUST
+use the strict factory and pass its inventory to DurableStartup. No automatic
+migration, adoption, or repair UI is implemented. Total deletion cannot be
+distinguished from a new entry by files alone; trusted config entry lifecycle
+must prevent re-provisioning an existing entry. Inventory verifies existence
+and envelopes, not atomic consistency between journals or ongoing external
+file changes after the last check. One owner per entry remains required.
