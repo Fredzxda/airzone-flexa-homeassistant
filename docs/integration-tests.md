@@ -269,3 +269,29 @@ valid JSON with malformed incident payloads; simultaneous missing/unreadable
 peer journals require separate handling. Review uses existing supported
 settings modes and runtime verification callback. Runtime must serialize all
 mutations and wire the native Repairs UI. No periodic reads added.
+
+## Inventory reconstruction without journal initialization
+
+InventoryRepair explicitly reconstructs a missing or syntactically malformed
+manifest, or a recognized same-controller manifest in initializing phase or
+with an inconsistent list of known journals. The approval token binds the
+original damage and all four persisted peer payloads (including incidents,
+archives and approved settings). The complete strict peer set must be
+readable; incident identity must match, and a known foreign checkpoint is
+refused. A readable invalid settings snapshot is not interpreted as a
+command. The replacement ready manifest atomically includes repair_evidence:
+missing status, exact malformed bytes (base64, existing 1 MiB limit), or
+the original readable payload. Validation accepts the original ready format
+or the ready format with validated repair evidence. No peer file is written;
+no switch or Modbus command is issued, and the startup suspension remains.
+Normal startup retry retains ON priority and all remaining incident/settings
+obligations. Nine real-storage TI cover active approvals, exact bytes,
+complete interrupted initialization and inconsistent known list, incomplete
+initialization with a missing peer, changed evidence, foreign/ready manifest,
+write failure, pending ON and optional switch with history review.
+Incomplete initial provisioning with absent peer files is deliberately not
+treated as a new installation: no safe inference about lost obligations
+is possible. Simultaneous damage, unsupported formats, mismatched identities
+and missing peer evidence require a separate explicit recovery path.
+Runtime must serialize all mutations; external writers are not coordinated.
+No native Repairs UI or automatic retry is added by this change.

@@ -131,6 +131,17 @@ class VerifiedStore:
             await self.hass.async_add_executor_job(self._read_disk)
             await self._save_payload(data)
 
+    async def replace_payload(self, data, *, expected):
+        """Explicit repair of a readable payload with compare-and-save."""
+        if not self.require_existing or not isinstance(expected, dict):
+            raise StorageError("Strict journal and original payload required")
+        async with self.lock:
+            self.require_writable()
+            current = await self.hass.async_add_executor_job(self._read_disk)
+            if _canonical(current) != _canonical(expected):
+                raise StorageError(f"Journal evidence changed: {self.key}")
+            await self._save_payload(data)
+
     async def create_missing(self, data):
         """Explicit repair primitive; never replaces an existing file."""
         if not self.require_existing:

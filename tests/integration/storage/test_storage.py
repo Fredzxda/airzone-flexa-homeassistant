@@ -17,6 +17,7 @@ from custom_components.airzone_flexa.missing_settings_repair import MissingSetti
 from custom_components.airzone_flexa.conflicting_settings_repair import ConflictingSettingsRepair
 from custom_components.airzone_flexa.power_journal_repair import PowerJournalRepair
 from custom_components.airzone_flexa.incident_journal_repair import IncidentJournalRepair
+from custom_components.airzone_flexa.inventory_repair import InventoryRepair
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
@@ -1478,3 +1479,189 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await settings_repair.apply(preview.incident_id, mode=4,
                          settings=preview.live, confirmed=True), "normal")
         self.assertFalse(manager.suspended)
+
+    async def inventory_repair_fixture(self, *, kind="missing", obligations=False):
+        journals = await self.provision_inventory()
+        if obligations:
+            await self.seed_checkpoint("minimum")
+            await journals.legacy.save([asdict(zone) for zone in self.settings])
+            incident = await journals.incidents.open("invalid_settings", {"original": 1})
+            await journals.incidents.archive(incident)
+            await journals.incidents.prepare_settings(incident, self.settings, mode=4, zones=(1,))
+        store = journals.inventory._store("inventory", require_existing=True)
+        path = store.path
+        if kind == "missing":
+            await asyncio.to_thread(path.unlink)
+        elif kind == "corrupt":
+            await asyncio.to_thread(path.write_bytes, b'\xff{"inventory":')
+        elif kind == "initializing":
+            await store.async_save(journals.inventory._manifest("initializing"))
+        elif kind == "inconsistent":
+            data = journals.inventory._manifest("ready")
+            data["journals"] = ["power", "checkpoint", "checkpoint"]
+            await store.async_save(data)
+        else:
+            raise AssertionError("Unexpected fixture")
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        return path, startup, bus, switch, InventoryRepair(startup)
+
+    async def inventory_peer_bytes(self, repair):
+        return {name: await asyncio.to_thread(store.path.read_bytes)
+                for name, store in repair.peers.items()}
+
+    async def test_missing_inventory_preserves_active_incident_and_obligations(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(
+            obligations=True)
+        before = await self.inventory_peer_bytes(repair)
+        preview = await repair.preview()
+        self.assertTrue(preview.checkpoint_present)
+        self.assertTrue(preview.legacy_present)
+        self.assertTrue(preview.incident_present)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token)
+        self.assertFalse(path.exists())
+        self.assertEqual(await repair.apply(preview.token, confirmed=True),
+                         "inventory_repaired")
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        incident = await startup.incidents.current_incident()
+        self.assertEqual(await startup.incidents.prepared_settings(incident), (4, self.settings))
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_inventory_corrupt_bytes_archived_in_replacement(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="corrupt")
+        raw = await asyncio.to_thread(path.read_bytes)
+        before = await self.inventory_peer_bytes(repair)
+        preview = await repair.preview()
+        self.assertEqual(preview.damage, "corrupt")
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        evidence = (await self.disk_data("inventory"))["repair_evidence"]
+        self.assertEqual(base64.b64decode(evidence["bytes"]), raw)
+        self.assertEqual(await startup.retry(), "normal")
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_inventory_initializing_complete_and_inconsistent_are_repairable(self):
+        for kind in ("initializing", "inconsistent"):
+            with self.subTest(kind=kind):
+                self.entry_id = "inventory_" + kind
+                _, startup, bus, switch, repair = await self.inventory_repair_fixture(kind=kind)
+                original = await self.disk_data("inventory")
+                before = await self.inventory_peer_bytes(repair)
+                preview = await repair.preview()
+                self.assertEqual(preview.damage, kind)
+                await repair.apply(preview.token, confirmed=True)
+                self.assertEqual(await self.inventory_peer_bytes(repair), before)
+                self.assertEqual((await self.disk_data("inventory"))["repair_evidence"],
+                                 {"kind": kind, "payload": original})
+                self.assertEqual(await startup.retry(), "normal")
+                self.assertEqual(switch.calls, [])
+
+    async def test_inventory_initializing_missing_peer_never_recreates_it(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="initializing")
+        original = await asyncio.to_thread(path.read_bytes)
+        peer = repair.peers["checkpoint"].path
+        await asyncio.to_thread(peer.unlink)
+        with self.assertRaises(StorageError):
+            await repair.preview()
+        self.assertFalse(peer.exists())
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), original)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_inventory_approval_invalidated_by_peer_or_manifest_change(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="corrupt")
+        preview = await repair.preview()
+        await startup.legacy.save([asdict(zone) for zone in self.settings])
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token, confirmed=True)
+        preview = await repair.preview()
+        changed = b'{"changed":'
+        await asyncio.to_thread(path.write_bytes, changed)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), changed)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_inventory_foreign_identity_and_ready_manifest_not_replaced(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="initializing")
+        foreign = startup.inventory._manifest("ready")
+        foreign["controller_id"] = "foreign"
+        await repair.store.async_save(foreign)
+        with self.assertRaises(RepairError):
+            await repair.preview()
+        self.assertEqual(await self.disk_data("inventory"), foreign)
+        await repair.store.async_save(startup.inventory._manifest("ready"))
+        with self.assertRaises(RepairError):
+            await repair.preview()
+        self.assertEqual(switch.calls, [])
+
+    async def test_inventory_write_failure_preserves_original_and_all_peers(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="corrupt")
+        raw = await asyncio.to_thread(path.read_bytes)
+        before = await self.inventory_peer_bytes(repair)
+        preview = await repair.preview()
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=WriteError("Cannot reconstruct inventory")):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        self.assertTrue(startup.manager.suspended)
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await startup.retry(), "normal")
+        self.assertEqual(switch.calls, [])
+
+    async def test_inventory_repair_retains_pending_on_until_startup_retry(self):
+        _, startup, bus, switch, repair = await self.inventory_repair_fixture()
+        await self.seed_checkpoint("prepared")
+        marker = {"pending": True, "switch_id": self.switch_id}
+        await startup.journal.store.async_save(marker)
+        preview = await repair.preview()
+        self.assertTrue(preview.power_pending)
+        self.assertTrue(preview.checkpoint_present)
+        before = await self.inventory_peer_bytes(repair)
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(await startup.retry(), "interrupted_preparation")
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        self.assertIsNotNone(await startup.checkpoints.load())
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_inventory_repair_without_switch_and_history_review_preserved(self):
+        self.switch_id = None
+        journals = await self.provision_inventory()
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        manager = CommandManager(bus)
+        startup = DurableStartup(manager, None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        with self.assertRaises(StorageError):
+            await startup.run()
+        incident_repair = IncidentJournalRepair(startup)
+        preview = await incident_repair.preview()
+        await incident_repair.apply(preview.token, confirmed=True)
+        await asyncio.to_thread(inventory._store("inventory").path.unlink)
+        repair = InventoryRepair(startup)
+        before = await self.inventory_peer_bytes(repair)
+        preview = await repair.preview()
+        self.assertTrue(preview.history_review_required)
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        self.assertEqual(await startup.retry(), "incident_history_review")
+        self.assertTrue(manager.suspended)

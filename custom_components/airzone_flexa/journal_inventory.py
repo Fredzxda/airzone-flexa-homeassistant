@@ -1,5 +1,6 @@
 """Explicit provisioning of critical journals; never auto-initialize on startup."""
 import asyncio
+import base64
 from dataclasses import dataclass
 
 from .verified_store import StorageError, VerifiedStore
@@ -67,9 +68,52 @@ class JournalInventory:
                 await stores[name].async_save(initial[name])
             await manifest.async_save(self._manifest("ready"))
 
+    def repairable_manifest_kind(self, payload):
+        """Recognize only this controller's known, readable manifest format."""
+        if (not isinstance(payload, dict)
+                or set(payload) != {"controller_id", "phase", "journals"}
+                or payload["controller_id"] != self.controller_id
+                or payload["phase"] not in ("initializing", "ready")
+                or not isinstance(payload["journals"], list)
+                or any(not isinstance(name, str) or name not in JOURNALS
+                       for name in payload["journals"])):
+            return None
+        if payload["phase"] == "initializing":
+            return "initializing"
+        if payload != self._manifest("ready"):
+            return "inconsistent"
+        return None
+
+    def _valid_repair_evidence(self, evidence):
+        if not isinstance(evidence, dict):
+            return False
+        kind = evidence.get("kind")
+        if kind == "missing":
+            return set(evidence) == {"kind"}
+        if kind == "corrupt":
+            if set(evidence) != {"kind", "bytes"} or not isinstance(evidence["bytes"], str):
+                return False
+            try:
+                return len(base64.b64decode(evidence["bytes"], validate=True)) <= 1024 * 1024
+            except ValueError:
+                return False
+        return (kind in ("initializing", "inconsistent")
+                and set(evidence) == {"kind", "payload"}
+                and self.repairable_manifest_kind(evidence["payload"]) == kind)
+
+    def is_ready_manifest(self, manifest):
+        if manifest == self._manifest("ready"):
+            return True
+        if not isinstance(manifest, dict):
+            return False
+        expected = self._manifest("ready")
+        return (set(manifest) == set(expected) | {"repair_evidence"}
+                and all(manifest[key] == value for key, value in expected.items())
+                and self._valid_repair_evidence(manifest["repair_evidence"]))
+
     async def _validate_manifest(self):
         manifest = await self._store("inventory", require_existing=True).async_load()
-        if manifest != self._manifest("ready"):
+        if not self.is_ready_manifest(manifest):
             raise StorageError("Critical journal inventory incomplete or mismatched")
 
     async def validate_manifest(self):
