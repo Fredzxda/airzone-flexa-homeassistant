@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `834a7ce` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 127 real-storage
+Updated 2026-12-04. Baseline: `2b5d623` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 132 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -66,9 +66,15 @@ or inaccessible evidence has no comparison token; a safe archival/access
 strategy is still required. The independent record now captures all five exact byte observations with
 explicit confirmation and verified read-back, and prevents ordinary startup or
 narrow repairs from bypassing the archive. Known matching pending ON remains
-first. Next: guarded electrical resolution, reconstruction and explicit settings
-reconciliation, then native UI routing. The archived phase cannot yet complete
-or retire itself; this is intentionally a development-only increment.
+first. A manual electrical confirmation now verifies the current bound switch (or
+manual/no-switch path), controller identity, configured zone presence and mode,
+and atomically advances to power_confirmed. Known matching pending ON must
+first be fulfilled through startup. No original journal is changed, and the
+next phase must reverify physical conditions before reconstruction. Unknown
+power envelopes, changed evidence or a changed configuration require an
+explicit evidence revision workflow (not yet implemented). Next: guarded
+reconstruction and explicit settings reconciliation, then native UI routing.
+This remains a development-only increment without completion/retirement.
 
 Provide an explicit recovery workflow that inventories all five critical files,
 distinguishes missing, malformed, incompatible and inaccessible evidence, and

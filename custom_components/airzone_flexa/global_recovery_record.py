@@ -1,7 +1,7 @@
 """Independent durable capture of global-recovery evidence.
 
-This first phase never grants permission to replace a journal, send ON/OFF,
-or restore settings. The owning startup/power locks serialize all operations.
+Archival and electrical confirmation do not grant permission to replace a
+journal, send ON/OFF, or restore settings. The owning startup/power locks serialize all operations.
 """
 import base64
 from contextlib import nullcontext
@@ -28,12 +28,14 @@ class GlobalRecoveryRecord:
         self.store = startup.inventory._store("global_recovery")
 
     def _validate(self, data):
-        if not isinstance(data, dict) or set(data) != {
-                "version", "recovery_id", "phase", "scope", "token", "evidence"}:
+        fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
+        if not isinstance(data, dict) or set(data) not in (
+                fields, fields | {"power_confirmation"}):
             raise ValueError("Invalid global recovery record")
         if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("Unsupported global recovery version")
-        if data["phase"] != "archived":
+        if (data["phase"] not in ("archived", "power_confirmed")
+                or ("power_confirmation" in data) != (data["phase"] == "power_confirmed")):
             raise ValueError("Unsupported global recovery phase")
         if UUID(data["recovery_id"]).hex != data["recovery_id"]:
             raise ValueError("Invalid global recovery identity")
@@ -85,6 +87,22 @@ class GlobalRecoveryRecord:
             raise ValueError("Incomplete archived journal set")
         if diagnosis_token(scope, observations) != data["token"]:
             raise ValueError("Global recovery evidence token mismatch")
+        if data["phase"] == "power_confirmed":
+            proof = data["power_confirmation"]
+            if (not isinstance(proof, dict) or set(proof) != {
+                    "switch_id", "state", "present_zones", "mode", "power_digest"}
+                    or proof["switch_id"] != scope["switch_id"]
+                    or proof["state"] != ("manual" if scope["switch_id"] is None else "on")
+                    or not isinstance(proof["present_zones"], list)
+                    or any(type(z) is not int or not 1 <= z <= 6 for z in proof["present_zones"])
+                    or proof["present_zones"] != sorted(set(proof["present_zones"]))
+                    or not set(scope["zones"]) <= set(proof["present_zones"])
+                    or type(proof["mode"]) is not int or proof["mode"] not in (0, 1, 3, 4)
+                    or (proof["power_digest"] is not None and (
+                        not isinstance(proof["power_digest"], str)
+                        or len(proof["power_digest"]) != 64
+                        or any(c not in "0123456789abcdef" for c in proof["power_digest"])))):
+                raise ValueError("Invalid global electrical confirmation")
         return data
 
     async def load(self):
@@ -96,6 +114,18 @@ class GlobalRecoveryRecord:
             return self._validate(data)
         except (ValueError, KeyError, TypeError, AttributeError) as err:
             raise StorageError("Invalid global recovery record") from err
+
+    async def save_power_confirmation(self, expected, proof):
+        """Internal CAS; caller holds startup/power locks and verified hardware."""
+        if expected["phase"] != "archived" or await self.load() != expected:
+            raise RepairError("Global recovery phase changed")
+        updated = {**expected, "phase": "power_confirmed", "power_confirmation": proof}
+        self._validate(updated)
+        # Compare-and-save against the original persisted payload, not a cache.
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global electrical confirmation unverified")
+        return updated
 
     async def archive(self, token, *, confirmed=False):
         if confirmed is not True or not isinstance(token, str):
