@@ -7,6 +7,15 @@ from .restoration import ZoneSettings, plan
 from dataclasses import asdict
 
 
+ELECTRICAL_REASONS = ("switch_changed", "invalid_power")
+SETTINGS_KINDS = ("conflicting_settings", "missing_settings")
+
+
+def deferrable_settings(record):
+    return (record is not None and record["reason"] == "invalid_settings"
+            and record["evidence"].get("kind") in SETTINGS_KINDS)
+
+
 def clone(value):
     return json.loads(json.dumps(value, allow_nan=False))
 
@@ -29,17 +38,33 @@ class IncidentStore:
             raise ValueError("Incident storage identity or version mismatch")
         if not isinstance(data["archives"], list):
             raise ValueError("Invalid archives")
-        for record in [*data["archives"], *([] if data["active"] is None else [data["active"]])]:
+        deferred = data.get("deferred", [])
+        if not isinstance(deferred, list):
+            raise ValueError("Invalid deferred incidents")
+        unresolved = ([] if data["active"] is None else [data["active"]]) + deferred
+        for record in [*data["archives"], *unresolved]:
             if (not isinstance(record["incident_id"], str) or not record["incident_id"]
                     or record["reason"] not in ("switch_changed", "invalid_settings", "invalid_power")
                     or not isinstance(record["evidence"], dict)):
                 raise ValueError("Invalid incident record")
+        # At present a single electrical owner may suspend one settings owner.
+        # Settings repairs share journals and cannot be independently replayed.
+        if (len(deferred) > 1 or (deferred and (
+                data["active"] is None or data["active"]["reason"] not in ELECTRICAL_REASONS
+                or not deferrable_settings(deferred[0])))):
+            raise ValueError("Invalid incident priority")
+        unresolved_ids = [record["incident_id"] for record in unresolved]
+        if len(set(unresolved_ids)) != len(unresolved_ids):
+            raise ValueError("Duplicate unresolved incident")
+        for record in unresolved:
+            if any(item["incident_id"] == record["incident_id"] and item != record
+                   for item in data["archives"]):
+                raise ValueError("Unresolved incident differs from archive")
         repairs = data.setdefault("repairs", {})
         if not isinstance(repairs, dict):
             raise ValueError("Invalid repair records")
         ids = {record["incident_id"] for record in data["archives"]}
-        if data["active"] is not None:
-            ids.add(data["active"]["incident_id"])
+        ids.update(unresolved_ids)
         for incident_id, repair in repairs.items():
             if incident_id not in ids:
                 raise ValueError("Orphan repair record")
@@ -91,6 +116,34 @@ class IncidentStore:
             data["active"] = dict(reason=reason, incident_id=incident.incident_id, evidence=evidence)
             await self.storage.async_save(data)
             return incident
+
+    async def open_electrical(self, reason, evidence):
+        """Atomically suspend a known settings repair, without changing its approval.
+
+        Caller holds the exclusive startup/power repair session. Never preempt
+        an independent electrical incident or an unrecognized settings incident.
+        """
+        if reason not in ELECTRICAL_REASONS or not isinstance(evidence, dict):
+            raise ValueError("Electrical incident required")
+        evidence = clone(evidence)
+        async with self.lock:
+            data = await self._load()
+            active = data["active"]
+            if active is not None:
+                if not deferrable_settings(active) or data.get("deferred"):
+                    raise RuntimeError("Separate incident must be resolved first")
+                data["deferred"] = [active]
+            incident = Intervention(reason, uuid.uuid4().hex)
+            data["active"] = dict(reason=reason, incident_id=incident.incident_id,
+                                  evidence=evidence)
+            await self.storage.async_save(data)
+            return incident
+
+    @staticmethod
+    def _promote(data):
+        deferred = data.pop("deferred", [])
+        data["active"] = deferred[0] if deferred else None
+        return bool(deferred)
 
     @staticmethod
     def _require(data, incident):
@@ -222,7 +275,10 @@ class IncidentStore:
                     != record["evidence"].get("power_marker")
                     or record["evidence"].get("power_marker") is None):
                 raise ValueError("Archived electrical evidence required")
-            if data.get("history_loss_review") is not None:
+            if data.get("deferred"):
+                self._promote(data)
+                result = "incident"
+            elif data.get("history_loss_review") is not None:
                 data["active"] = None
                 result = "incident_history_review"
             elif checkpoint is not None or legacy is not None:
@@ -245,7 +301,7 @@ class IncidentStore:
             record = self._require(data, incident)
             if record not in data["archives"]:
                 raise RuntimeError("Original evidence not archived")
-            data["active"] = None
+            self._promote(data)
             await self.storage.async_save(data)
 
     async def snapshot(self):

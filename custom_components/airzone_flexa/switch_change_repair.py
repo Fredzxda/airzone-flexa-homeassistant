@@ -6,6 +6,7 @@ import json
 from .settings_repair_session import SettingsRepairSession
 from .repair_settings import RepairError
 from .switch_repair import SwitchRepair
+from .incident_store import deferrable_settings
 from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK
 
 
@@ -41,11 +42,12 @@ class SwitchChangeRepair(SettingsRepairSession):
         checkpoint = await self.startup.checkpoints.raw_checkpoint()
         legacy = await self.startup.legacy.load()
         current = await self.incidents.current_incident()
-        if current is None:
+        active = (await self.incidents.snapshot())["active"]
+        if current is None or (create and deferrable_settings(active)):
             if (not create or marker is None or marker["switch_id"] == self.journal.switch_id
                     or not (marker["pending"] or marker.get("incoherent") is True)):
                 raise RepairError("No mismatched electrical obligation")
-            current = await self.incidents.open("switch_changed",
+            current = await self.incidents.open_electrical("switch_changed",
                 {"kind": "native_switch_change", "power_marker": marker,
                  "new_switch_id": self.journal.switch_id})
         record = (await self.incidents.snapshot())["active"]

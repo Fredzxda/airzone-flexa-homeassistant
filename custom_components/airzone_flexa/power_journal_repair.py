@@ -9,6 +9,7 @@ import json
 from dataclasses import dataclass
 
 from .settings_repair_session import SettingsRepairSession
+from .incident_store import deferrable_settings
 from .repair_settings import RepairError
 from .verified_store import CorruptJournalError, MissingJournalError, StorageError
 from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK, present_zones
@@ -179,15 +180,17 @@ class PowerJournalRepair(SettingsRepairSession):
         async with self._owned() as (owner, _):
             await self.startup.inventory.validate_manifest()
             damage = await self._damage()
-            incident, original, archived = await self._incident()
-            if incident is None:
+            active = (await self.incidents.snapshot())["active"]
+            if active is None or deferrable_settings(active):
                 if damage is None:
                     raise RepairError("No lost electrical journal")
-                incident = await self.incidents.open("invalid_power", {
+                incident = await self.incidents.open_electrical("invalid_power", {
                     "switch_id": self.journal.switch_id, "damage": damage,
                     "replacement": self._replacement()})
-                original = damage
-            elif damage != original and not (damage is None and archived):
+                original, archived = damage, False
+            else:
+                incident, original, archived = await self._incident()
+            if damage != original and not (damage is None and archived):
                 raise RepairError("Electrical evidence changed")
             diagnostics = await self._diagnose(owner) if inspect_live else None
             return PowerJournalPreview(incident.incident_id, self.journal.switch_id,
@@ -240,7 +243,8 @@ class PowerJournalRepair(SettingsRepairSession):
                 guard.invalidate(now)
                 guard.hold_incoherence(now)
             await self.incidents.clear(incident, verified=True)
+            remaining = await self.incidents.current_incident()
             outcome["resolved"] = True
         # The ordinary startup coordinator owns further settings obligations.
         # Do not silently restore/retire them as part of this electrical repair.
-        return "power_repaired"
+        return "incident" if remaining is not None else "power_repaired"

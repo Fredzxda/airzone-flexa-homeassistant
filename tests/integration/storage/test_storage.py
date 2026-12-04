@@ -2452,3 +2452,128 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(original.export(), (await startup.incidents.snapshot())[
                       "checkpoint_evidence"].values())
         self.assertEqual(switch.calls, [])
+
+    async def approved_settings_before_electrical_failure(self):
+        checkpoint, legacy, startup, bus, switch, repair = await self.conflict_fixture()
+        preview = await repair.preview(mode=4)
+        async def fail(address, value):
+            raise TransportError("Interrupted approved settings restoration")
+        bus.write = fail
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=preview.checkpoint, confirmed=True)
+        record = await startup.incidents.snapshot()
+        self.assertEqual(record["active"]["incident_id"], preview.incident_id)
+        self.assertIn(preview.incident_id, record["repairs"])
+        return startup, record
+
+    async def test_multiple_incidents_switch_priority_preserves_approval_across_restart(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await startup.journal.mark_pending(True)
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        switch.enabled = False
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+        paused = await startup.incidents.snapshot()
+        self.assertEqual(paused["deferred"], [original["active"]])
+        self.assertEqual(paused["repairs"], original["repairs"])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        switch.enabled = False
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "use_new_switch", "confirmed": True}))["type"], "create_entry")
+        promoted = await startup.incidents.snapshot()
+        self.assertEqual(promoted["active"], original["active"])
+        self.assertEqual(promoted["repairs"], original["repairs"])
+        self.assertNotIn("deferred", promoted)
+        self.assertEqual(switch.calls, [True])
+        self.assertTrue(startup.manager.suspended)
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish(await bridge._route("incident"))
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "resume")
+        self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(bridge.status, "degraded")
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        await bridge.close()
+
+    async def test_multiple_incidents_missing_power_promotes_existing_approval(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("power_journal_damage")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+        self.assertEqual((await startup.incidents.snapshot())["deferred"], [original["active"]])
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bridge.status, "incident")
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish(await bridge._route("incident"))
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "resume")
+        self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bridge.status, "degraded")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_multiple_incidents_failed_promotion_keeps_both_and_resumes(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("power_journal_damage")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_promotion(path, *args, **kwargs):
+            if str(path).endswith(".incidents") and startup.journal.store.path.exists():
+                raise WriteError("Cannot promote settings incident")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_promotion):
+            self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
+        paused = await startup.incidents.snapshot()
+        self.assertEqual(paused["active"]["reason"], "invalid_power")
+        self.assertEqual(paused["deferred"], [original["active"]])
+        self.assertEqual(paused["repairs"], original["repairs"])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish(await bridge._route("incident"))
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()

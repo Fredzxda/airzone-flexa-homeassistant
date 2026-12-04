@@ -431,3 +431,23 @@ A configured replacement retains the electrical requalification hold.
 The broader no-pending clean electrical identity mismatch, simultaneous
 incidents, damaged peers, stopped settings mode and runtime/frontend remain
 separate work. No ordinary polling or automatic power cycle changes.
+
+## Concurrent electrical and settings incidents — first increment
+
+An explicit electrical repair may atomically defer a recognized conflicting
+or missing-settings incident. The optional deferred list in the version-1
+payload is absent in existing journals; old payloads load without a rewrite.
+At most one recognized settings owner may be deferred by one electrical
+owner. All evidence, incident IDs, archived originals and approvals remain
+unchanged. Only the active owner can mutate or complete its incident.
+Electrical completion promotes the existing settings owner in the same
+verified save, rather than creating a second approval or clearing it.
+A history-loss hold is preserved. Unknown incident formats and concurrent
+electrical owners remain blocked; they need the subsequent broader
+reconciliation work. Existing repairs still require verified current power,
+mode, limits and complete settings before writing registers. Three TU
+and three real-storage TI cover priority, stale owner, atomic write failure,
+invalid deferred data, switch replacement, missing power journal, restart
+and interrupted promotion. Native routing after electrical completion
+returns the promoted incident; runtime classification still pending.
+No additional electrical command or periodic read is introduced.

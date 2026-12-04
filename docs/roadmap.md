@@ -17,8 +17,8 @@ or verified on physical hardware.
 - [x] Missing or malformed incident journal.
 - [x] Missing or incomplete inventory (complete readable peer set).
 - [x] Bounded automatic retry of transient failures.
-- [ ] Reuse settings from a checkpoint associated with a previous switch (implemented; CI validation pending).
-- [ ] Persistent multiple-incident handling and priority coordination.
+- [x] Reuse settings from a checkpoint associated with a previous switch.
+- [ ] Persistent multiple-incident handling and priority coordination (first increment: electrical priority over a recognized settings incident; CI pending).
 - [ ] Combined journal damage and global recovery.
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
