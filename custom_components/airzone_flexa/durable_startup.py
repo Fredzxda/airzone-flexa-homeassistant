@@ -20,13 +20,16 @@ class DurableStartup:
         self.attempt_id = 0
         self.retryable = False
 
-    async def retry(self, *, expected_attempt=None):
+    async def retry(self, *, expected_attempt=None, expected_epoch=None):
         """Explicit retry of a blocked startup, never a new recovery request."""
-        return await self.run(retry=True, expected_attempt=expected_attempt)
+        return await self.run(retry=True, expected_attempt=expected_attempt,
+                              expected_epoch=expected_epoch)
 
-    async def run(self, *, retry=False, expected_attempt=None):
+    async def run(self, *, retry=False, expected_attempt=None, expected_epoch=None):
         async with self.lock:
-            if expected_attempt is not None and expected_attempt != self.attempt_id:
+            if (expected_attempt is not None and expected_attempt != self.attempt_id
+                    or expected_epoch is not None
+                    and expected_epoch != self.manager.maintenance_epoch):
                 return "retry_superseded"
             self.attempt_id += 1
             self.retryable = False

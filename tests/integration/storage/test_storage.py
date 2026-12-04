@@ -2804,3 +2804,121 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                          [original["repairs"][preview.incident_id]])
         self.assertEqual(data["repairs"][preview.incident_id]["settings"][0]["minimum"], 190)
         self.assertEqual(switch.calls, [])
+
+    async def test_concurrent_retry_confirmations_attempt_power_only_once(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await startup.journal.mark_pending(True)
+        startup, bus, switch = self.strict_startup()
+        switch.enabled = False
+        original_set_power = switch.set_power
+        async def unconfirmed(enabled):
+            switch.calls.append(enabled)
+            raise OSError("Temporary ON failure")
+        switch.set_power = unconfirmed
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("power_recovery_required")
+        old_id = bridge.issue_id
+        first = await self.make_native_flow(bridge)
+        second = await self.make_native_flow(bridge)
+        await first.async_step_init()
+        await second.async_step_init()
+        attempt = startup.attempt_id
+        results = await asyncio.gather(
+            first.async_step_confirm({"confirmed": True}),
+            second.async_step_confirm({"confirmed": True}))
+        self.assertCountEqual([r["type"] for r in results], ["create_entry", "abort"])
+        self.assertEqual(startup.attempt_id, attempt + 1)
+        self.assertEqual(switch.calls, [True] * 6)
+        self.assertNotEqual(bridge.issue_id, old_id)
+        self.assertEqual(bridge.status, "power_recovery_required")
+        self.assertTrue(await startup.journal.pending())
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        self.assertEqual(bus.words[259], 230)
+        switch.set_power = original_set_power
+        fresh = await self.make_native_flow(bridge)
+        await fresh.async_step_init()
+        self.assertEqual((await fresh.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(switch.calls, [True] * 7)
+        self.assertEqual(bridge.status, "incident")
+        self.assertTrue(startup.manager.suspended)
+        self.assertFalse(await startup.journal.pending())
+        self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
+        await bridge.close()
+
+    async def test_retry_preview_superseded_by_independent_startup_attempt(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        await startup.journal.mark_pending(True)
+        startup, bus, switch = self.strict_startup()
+        switch.enabled = False
+        async def unconfirmed(enabled):
+            switch.calls.append(enabled)
+            raise OSError("Temporary ON failure")
+        switch.set_power = unconfirmed
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("power_recovery_required")
+        old = await self.make_native_flow(bridge)
+        await old.async_step_init()
+        self.assertEqual(await startup.retry(), "power_recovery_required")
+        attempt = startup.attempt_id
+        self.assertEqual((await old.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertEqual(startup.attempt_id, attempt)
+        self.assertEqual(switch.calls, [True] * 6)
+        self.assertTrue(await startup.journal.pending())
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        await bridge.close()
+
+    async def test_concurrent_settings_confirmations_keep_only_first_approval(self):
+        _, _, startup, bus, switch, repair = await self.conflict_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        first = await self.make_native_flow(bridge)
+        second = await self.make_native_flow(bridge)
+        await first.async_step_init()
+        await second.async_step_init()
+        await first.async_step_zone({"source": "1"})
+        await second.async_step_zone({"source": "2"})
+        entered, release = asyncio.Event(), asyncio.Event()
+        original_write = bus.write
+        async def delayed(address, value):
+            entered.set()
+            await release.wait()
+            await original_write(address, value)
+        bus.write = delayed
+        task = asyncio.create_task(first.async_step_confirm({"confirmed": True}))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            competing = asyncio.create_task(second.async_step_confirm({"confirmed": True}))
+            await asyncio.sleep(0)
+            self.assertFalse(competing.done())
+        finally:
+            release.set()
+        self.assertEqual((await task)["type"], "create_entry")
+        self.assertEqual((await competing)["type"], "abort")
+        data = await startup.incidents.snapshot()
+        self.assertEqual(len(data["repairs"]), 1)
+        self.assertEqual(next(iter(data["repairs"].values()))["settings"],
+                         [asdict(z) for z in self.settings])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(data["active"])
+        await bridge.close()
+
+    async def test_concurrent_switch_confirmations_send_only_one_on(self):
+        _, startup, bus, switch, bridge = await self.native_switch_fixture(checkpoint=True)
+        first = await self.make_native_flow(bridge)
+        second = await self.make_native_flow(bridge)
+        await first.async_step_init()
+        await second.async_step_init()
+        results = await asyncio.gather(
+            first.async_step_confirm({"action": "use_new_switch", "confirmed": True}),
+            second.async_step_confirm({"action": "use_new_switch", "confirmed": True}))
+        self.assertCountEqual([r["type"] for r in results], ["create_entry", "abort"])
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        self.assertTrue(startup.manager.suspended)
+        self.assertIsNotNone(await startup.checkpoints.raw_checkpoint())
+        self.assertEqual(bus.words[259], 230)
+        await bridge.close()

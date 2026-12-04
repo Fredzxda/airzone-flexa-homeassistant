@@ -5,6 +5,7 @@ Only narrowly defined actions are exposed; raw journals never reach the UI.
 """
 import asyncio
 import logging
+from dataclasses import dataclass
 from uuid import uuid4
 
 import voluptuous as vol
@@ -38,6 +39,12 @@ KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
 TERMINAL = {"normal", "degraded"}
 
 
+@dataclass(frozen=True)
+class RetryPreview:
+    attempt_id: int
+    maintenance_epoch: int
+
+
 class RepairsBridge:
     """One current issue per loaded entry; runtime serializes publication.
 
@@ -62,7 +69,7 @@ class RepairsBridge:
             raise ValueError("Repair bridge already registered")
         bridges[entry_id] = self
 
-    def publish(self, status):
+    def publish(self, status, *, rotate=False):
         """Publish a trusted runtime result, not an arbitrary user selection."""
         if self.closed:
             raise RepairError("Repair bridge unloaded")
@@ -72,7 +79,7 @@ class RepairsBridge:
             return
         if status not in KNOWN:
             status = "intervention_required"
-        if status != self.status or self.issue_id is None:
+        if rotate or status != self.status or self.issue_id is None:
             self._remove()
             self.issue_id = f"recovery_{self.entry_id}_{uuid4().hex}"
         self.status = status
@@ -147,6 +154,9 @@ class RepairsBridge:
     async def preview(self, issue_id, status):
         async with self.lock:
             self.require_current(issue_id, status)
+            if status in RETRY:
+                return RetryPreview(self.startup.attempt_id,
+                                    self.startup.manager.maintenance_epoch)
             if status in STORAGE:
                 return await self._storage_engine(status).preview()
             if status in SETTINGS:
@@ -163,7 +173,12 @@ class RepairsBridge:
         async with self.lock:
             self.require_current(issue_id, status)
             if status in RETRY:
-                result = await self.startup.retry()
+                if not isinstance(preview, RetryPreview):
+                    raise RepairError("Missing retry preview")
+                result = await self.startup.retry(expected_attempt=preview.attempt_id,
+                    expected_epoch=preview.maintenance_epoch)
+                if result == "retry_superseded":
+                    raise RepairError("Retry preview superseded")
             elif status in STORAGE:
                 if preview is None:
                     raise RepairError("Missing evidence preview")
@@ -191,7 +206,10 @@ class RepairsBridge:
                 raise RepairError("Unsupported repair")
             # A successful intermediate operation is not a resolved recovery.
             # Publish the next issue before the old flow completes.
-            self.publish(await self._route(result))
+            # A retry confirmation is single-use, even when the same fault
+            # persists. Close this flow and publish a fresh issue for the next
+            # deliberate attempt; queued confirmations cannot repeat it.
+            self.publish(await self._route(result), rotate=status in RETRY)
             return self.issue_id != issue_id
 
     async def close(self):
@@ -214,7 +232,7 @@ class RecoveryRepairFlow(RepairsFlow):
     def _form(self, *, errors=None):
         preview = self.preview_data
         placeholders = {}
-        if preview is not None:
+        if preview is not None and self.status in STORAGE:
             # Numeric flags are deliberately language-neutral; translations
             # explain 1 = present, 0 = absent. Never include raw bytes or IDs.
             placeholders = {
