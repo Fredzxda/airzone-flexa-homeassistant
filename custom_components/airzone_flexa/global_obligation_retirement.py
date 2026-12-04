@@ -21,6 +21,7 @@ class RetirementPreview:
     resolved: tuple[str, ...]
     retained: tuple[str, ...]
     history_review: str | None
+    revision: int = 0
 
 
 class GlobalObligationRetirement(GlobalSettingsRestoration):
@@ -134,7 +135,8 @@ class GlobalObligationRetirement(GlobalSettingsRestoration):
         if await self._retirement_progress(record, baseline, targets) != actions:
             raise RepairError("Retirement evidence changed")
         return record, baseline, targets, RetirementPreview(record["recovery_id"],
-            record["token"], record["phase"], actions, resolved, retained, history)
+            record["token"], record["phase"], actions, resolved, retained, history,
+            record.get("settings_revision", 0))
 
     async def preview(self):
         async with self._owned() as (owner, _):

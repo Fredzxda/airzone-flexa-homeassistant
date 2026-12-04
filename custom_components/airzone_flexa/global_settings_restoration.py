@@ -23,6 +23,7 @@ class RestorationPreview:
     source: str
     previous_incident: str | None
     reapproved: bool
+    revision: int = 0
 
 
 class GlobalSettingsRestoration(GlobalSettingsReview):
@@ -71,7 +72,8 @@ class GlobalSettingsRestoration(GlobalSettingsReview):
         await self._check_peers(record)
         return record, RestorationPreview(record["recovery_id"], record["token"],
             record["phase"], mode, settings, live, approval["source"],
-            approval["previous_incident"], approval["reapproved"])
+            approval["previous_incident"], approval["reapproved"],
+            record.get("settings_revision", 0))
 
     async def preview(self):
         async with self._owned() as (owner, _):

@@ -30,7 +30,7 @@ class GlobalRecoveryRecord:
 
     def _validate(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
-        if not isinstance(data, dict) or set(data) not in (
+        if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision"} not in (
                 fields, fields | {"power_confirmation"},
                 fields | {"power_confirmation", "settings_approval"}):
             raise ValueError("Invalid global recovery record")
@@ -112,21 +112,40 @@ class GlobalRecoveryRecord:
                 raise ValueError("Invalid global electrical confirmation")
         if data["phase"] in ("settings_approved", "settings_restoring", "settings_verified",
                              "retiring", "obligations_reconciled"):
-            approval = data["settings_approval"]
-            if not isinstance(approval, dict) or set(approval) != {
-                    "mode", "settings", "source", "previous_incident", "reapproved"}:
-                raise ValueError("Invalid global settings approval")
-            _, settings = self.startup.incidents._decode_repair(approval)
-            if tuple(z.zone for z in settings) != tuple(sorted(scope["zones"])):
-                raise ValueError("Incomplete global settings approval")
-            if (not isinstance(approval["source"], str) or not approval["source"]
-                    or type(approval["reapproved"]) is not bool
-                    or (approval["previous_incident"] is not None and
-                        (not isinstance(approval["previous_incident"], str)
-                         or not approval["previous_incident"]))
-                    or (approval["reapproved"] and approval["previous_incident"] is None)):
-                raise ValueError("Invalid global approval provenance")
+            self._validate_approval(data["settings_approval"], scope)
+        revision = data.get("settings_revision", 0)
+        history = data.get("settings_history", [])
+        if (type(revision) is not int or revision < 0 or not isinstance(history, list)
+                or ("settings_revision" in data) != ("settings_history" in data)
+                or revision < len(history)
+                or (revision and "settings_approval" not in data)):
+            raise ValueError("Invalid global settings revision")
+        for item in history:
+            if (not isinstance(item, dict) or set(item) != {"revision", "phase", "approval"}
+                    or type(item["revision"]) is not int
+                    or not 0 <= item["revision"] < revision
+                    or item["phase"] not in ("settings_approved", "settings_restoring", "settings_verified")):
+                raise ValueError("Invalid previous global approval")
+            self._validate_approval(item["approval"], scope)
+        revisions = [item["revision"] for item in history]
+        if revisions != sorted(set(revisions)):
+            raise ValueError("Invalid global approval history order")
         return data
+
+    def _validate_approval(self, approval, scope):
+        if not isinstance(approval, dict) or set(approval) != {
+                "mode", "settings", "source", "previous_incident", "reapproved"}:
+            raise ValueError("Invalid global settings approval")
+        _, settings = self.startup.incidents._decode_repair(approval)
+        if tuple(z.zone for z in settings) != tuple(sorted(scope["zones"])):
+            raise ValueError("Incomplete global settings approval")
+        if (not isinstance(approval["source"], str) or not approval["source"]
+                or type(approval["reapproved"]) is not bool
+                or (approval["previous_incident"] is not None and
+                    (not isinstance(approval["previous_incident"], str)
+                     or not approval["previous_incident"]))
+                or (approval["reapproved"] and approval["previous_incident"] is None)):
+            raise ValueError("Invalid global approval provenance")
 
     async def load(self):
         """Read a fresh disk snapshot; absent means no independent record yet."""
@@ -185,6 +204,27 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global settings restoration phase unverified")
+        return updated
+
+    async def revise_settings_approval(self, expected, approval, *, replace=False):
+        """Atomically archive the old approval, or reopen a verified drift."""
+        if (expected["phase"] not in ("settings_approved", "settings_restoring", "settings_verified")
+                or await self.load() != expected):
+            raise RepairError("Global settings revision changed")
+        previous = expected["settings_approval"]
+        if replace is not True and (expected["phase"] != "settings_verified" or approval != previous):
+            raise RepairError("Invalid global settings reopening")
+        revision = expected.get("settings_revision", 0)
+        history = list(expected.get("settings_history", []))
+        if replace is True:
+            history.append({"revision": revision, "phase": expected["phase"],
+                            "approval": previous})
+        updated = {**expected, "phase": "settings_approved", "settings_approval": approval,
+                   "settings_revision": revision + 1, "settings_history": history}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global settings revision unverified")
         return updated
 
     async def advance_retirement(self, expected, phase):
