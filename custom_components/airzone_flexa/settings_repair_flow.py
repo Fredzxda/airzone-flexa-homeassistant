@@ -107,10 +107,15 @@ class SettingsRepairFlow(RepairsFlow):
     def _confirm_form(self, errors=None):
         summary = "\n".join(f"{z.zone}: {_describe(z)}" for z in self.chosen)
         step = "resume" if self.preview.approved is not None else "confirm"
+        placeholders = {"mode": str(self.preview.mode), "settings": summary}
+        if self.preview.superseded is not None:
+            step = "reapprove"
+            old_mode, old_settings = self.preview.superseded
+            placeholders.update(old_mode=str(old_mode), old_settings="\n".join(
+                f"{z.zone}: {_describe(z)}" for z in old_settings))
         return self.async_show_form(step_id=step,
             data_schema=vol.Schema({vol.Required("confirmed", default=False): bool}),
-            description_placeholders={"mode": str(self.preview.mode),
-                                      "settings": summary}, errors=errors)
+            description_placeholders=placeholders, errors=errors)
 
     def _next(self):
         if self.preview.approved is not None or len(self.chosen) == len(self.live):
@@ -169,6 +174,11 @@ class SettingsRepairFlow(RepairsFlow):
         if not changed:
             return self._confirm_form({"base": "still_blocked"})
         return self.async_create_entry(data={})
+
+    async def async_step_reapprove(self, user_input=None):
+        if self.preview is None or self.preview.superseded is None:
+            return self.async_abort(reason="unavailable")
+        return await self.async_step_confirm(user_input)
 
     async def async_step_resume(self, user_input=None):
         if self.preview is None or self.preview.approved is None:

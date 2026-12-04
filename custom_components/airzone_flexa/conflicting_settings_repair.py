@@ -25,6 +25,8 @@ class SettingsConflictPreview:
     checkpoint_historical: bool = False
     current_switch: str | None = None
     electrical_revision: int = 0
+    superseded: tuple | None = None
+    approval_revision: int = 0
 
 
 def _same(left, right):
@@ -123,6 +125,7 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             incident, original = await self._incident()
             mode = await self._preview_mode(owner, mode)
             live = await self.repair.read_live(owner=owner, mode=mode)
+            superseded = None
             if incident is None:
                 original = current
                 checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
@@ -134,14 +137,14 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             else:
                 prepared = await self.incidents.prepared_settings(incident)
                 self._require_unchanged(current, original, approved=prepared is not None)
-                if prepared is not None and prepared[0] != mode:
-                    raise RepairError("Approved operating mode changed")
-                approved = None if prepared is None else prepared[1]
+                superseded = prepared if self._incompatible(prepared, mode, live) else None
+                approved = None if prepared is None or superseded is not None else prepared[1]
                 checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
             return SettingsConflictPreview(incident.incident_id, mode, checkpoint,
                                            legacy, live, approved, invalid,
                                            checkpoint_switch, historical, self.power.switch_id,
-                                           await self.incidents.electrical_revision())
+                                           await self.incidents.electrical_revision(), superseded,
+                                           await self.incidents.approval_revision(incident))
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
                     expected_preview=None):
@@ -156,8 +159,8 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             self._require_unchanged(current, original, approved=prepared is not None)
             if expected_preview is not None and expected_preview.current_switch != self.power.switch_id:
                 raise RepairError("Configured switch changed since preview")
-            await self._check_preview(owner, incident, mode, prepared, expected_preview)
-            if prepared is None:
+            replacing = await self._check_preview(owner, incident, mode, prepared, expected_preview)
+            if prepared is None or replacing:
                 if settings is None:
                     raise RepairError("Complete approved settings required")
                 settings = tuple(settings)
@@ -175,6 +178,11 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                     or evidence.get("checkpoint_evidence", {}).get(incident_id) != original["checkpoint"]
                     or evidence.get("legacy_evidence", {}).get(incident_id) != original["legacy"]):
                 raise RepairError("Original settings evidence not archived")
+            if replacing:
+                await self.incidents.prepare_settings(incident, settings, mode=mode,
+                    zones=self.repair.zones, replace_expected=prepared,
+                    expected_revision=expected_preview.approval_revision)
+                settings = None
             await self.durable.restore(incident, owner=owner, mode=mode, settings=settings)
             self._require_unchanged(await self._raw(), original, approved=True)
             await self.closure.close(incident, owner=owner)

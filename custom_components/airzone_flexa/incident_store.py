@@ -72,6 +72,14 @@ class IncidentStore:
             if incident_id not in ids:
                 raise ValueError("Orphan repair record")
             self._decode_repair(repair)
+        history = data.get("approval_history", {})
+        if not isinstance(history, dict):
+            raise ValueError("Invalid approval history")
+        for incident_id, previous in history.items():
+            if incident_id not in repairs or not isinstance(previous, list) or not previous:
+                raise ValueError("Orphan or invalid approval history")
+            for old in previous:
+                self._decode_repair(old)
         review = data.get("history_loss_review")
         if review is not None:
             if (not isinstance(review, str) or not any(
@@ -183,7 +191,8 @@ class IncidentStore:
         plan(settings)
         return record["mode"], tuple(settings)
 
-    async def prepare_settings(self, incident, settings, *, mode, zones):
+    async def prepare_settings(self, incident, settings, *, mode, zones,
+                               replace_expected=None, expected_revision=None):
         """Persist approved replacement before any register write."""
         settings = tuple(settings)
         if any(not isinstance(z, ZoneSettings) for z in settings):
@@ -197,8 +206,27 @@ class IncidentStore:
             active = self._require(data, incident)
             if incident.reason != "invalid_settings" or active not in data["archives"]:
                 raise ValueError("Archived settings incident required")
+            previous = data["repairs"].get(incident.incident_id)
+            revision = len(data.get("approval_history", {}).get(incident.incident_id, []))
+            if replace_expected is None:
+                if previous is not None:
+                    if previous == record:
+                        return
+                    raise ValueError("Existing approval requires explicit replacement")
+            else:
+                if (previous is None or self._decode_repair(previous) != replace_expected
+                        or expected_revision != revision):
+                    raise ValueError("Stale approval replacement")
+                data.setdefault("approval_history", {}).setdefault(
+                    incident.incident_id, []).append(clone(previous))
             data["repairs"][incident.incident_id] = record
             await self.storage.async_save(data)
+
+    async def approval_revision(self, incident):
+        async with self.lock:
+            data = await self._load()
+            self._require(data, incident)
+            return len(data.get("approval_history", {}).get(incident.incident_id, []))
 
     async def prepared_settings(self, incident):
         async with self.lock:

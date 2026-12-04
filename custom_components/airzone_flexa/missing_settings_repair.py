@@ -21,6 +21,8 @@ class MissingSettingsPreview:
     corrupt: tuple[str, ...] = ()
     approved: tuple | None = None
     electrical_revision: int = 0
+    superseded: tuple | None = None
+    approval_revision: int = 0
 
 
 class MissingSettingsRepair(SettingsRepairSession):
@@ -95,7 +97,7 @@ class MissingSettingsRepair(SettingsRepairSession):
             damage = await self._damage()
             incident, original_damage = await self._incident()
             mode = await self._preview_mode(owner, mode)
-            prepared = None
+            prepared = superseded = None
             if incident is None:
                 if not damage:
                     raise RepairError("No missing or corrupt settings journal")
@@ -108,9 +110,11 @@ class MissingSettingsRepair(SettingsRepairSession):
             else:
                 prepared = await self.incidents.prepared_settings(incident)
                 if prepared is not None:
-                    saved_mode, live = prepared
-                    if saved_mode != mode or not self._unchanged_subset(damage, original_damage):
+                    if not self._unchanged_subset(damage, original_damage):
                         raise RepairError("Repair evidence changed")
+                    actual = await self.repair.read_live(owner=owner, mode=mode)
+                    superseded = prepared if self._incompatible(prepared, mode, actual) else None
+                    live = actual if superseded is not None else prepared[1]
                 else:
                     if damage != original_damage:
                         raise RepairError("Repair evidence changed")
@@ -119,8 +123,9 @@ class MissingSettingsRepair(SettingsRepairSession):
                 tuple(name for name, value in original_damage.items() if value is None),
                 mode, live,
                 tuple(name for name, value in original_damage.items() if value is not None),
-                None if prepared is None else prepared[1],
-                await self.incidents.electrical_revision())
+                None if prepared is None or superseded is not None else prepared[1],
+                await self.incidents.electrical_revision(), superseded,
+                await self.incidents.approval_revision(incident))
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
                     expected_preview=None):
@@ -132,8 +137,17 @@ class MissingSettingsRepair(SettingsRepairSession):
                 raise RepairError("Stale intervention")
             damage = await self._damage()
             prepared = await self.incidents.prepared_settings(incident)
-            await self._check_preview(owner, incident, mode, prepared, expected_preview)
-            if prepared is None:
+            replacing = await self._check_preview(owner, incident, mode, prepared, expected_preview)
+            if replacing:
+                if settings is None or not self._unchanged_subset(damage, original_damage):
+                    raise RepairError("Replacement approval or evidence missing")
+                settings = tuple(settings)
+                await self.repair._validate(owner, settings, mode)
+                await self.incidents.prepare_settings(incident, settings, mode=mode,
+                    zones=self.repair.zones, replace_expected=prepared,
+                    expected_revision=expected_preview.approval_revision)
+                settings = None
+            elif prepared is None:
                 if settings is None or damage != original_damage:
                     raise RepairError("Approval or evidence missing")
                 settings = tuple(settings)

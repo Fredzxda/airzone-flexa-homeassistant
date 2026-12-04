@@ -2736,3 +2736,71 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                          confirmed=True, expected_preview=current), "degraded")
         self.assertEqual(bus.words[259], 220)
         self.assertEqual(switch.calls, [])
+
+    async def test_incompatible_conflict_approval_can_be_explicitly_replaced(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        bus.words[0] = 1
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "zone")
+        form = await flow.async_step_zone({"source": "3"})
+        self.assertEqual(form["step_id"], "reapprove")
+        self.assertEqual(form["description_placeholders"]["old_mode"], "4")
+        self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
+        self.assertEqual((await flow.async_step_reapprove({"confirmed": False}))["errors"]["confirmed"],
+                         "confirmation_required")
+        self.assertEqual((await flow.async_step_reapprove({"confirmed": True}))["type"],
+                         "create_entry")
+        data = await startup.incidents.snapshot()
+        incident_id = original["active"]["incident_id"]
+        self.assertEqual(data["approval_history"][incident_id], [original["repairs"][incident_id]])
+        self.assertEqual(data["repairs"][incident_id]["mode"], 1)
+        self.assertEqual(bus.words[0], 1)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(data["active"])
+        await bridge.close()
+
+    async def test_incompatible_missing_settings_approval_survives_failed_replacement(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture()
+        first = await repair.preview(mode=4)
+        async def fail(address, value):
+            raise TransportError("Interrupted restoration")
+        bus.write = fail
+        with self.assertRaises(RepairError):
+            await repair.apply(first.incident_id, mode=4, settings=self.settings, confirmed=True)
+        original = await startup.incidents.snapshot()
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        bus.words[257] = 190
+        async def verify():
+            return await switch.state() == "on"
+        repair = MissingSettingsRepair(startup, (1,), verify)
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.superseded, (4, self.settings))
+        self.assertIsNone(preview.approved)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4, settings=preview.settings,
+                               confirmed=True)
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_approval(path, *args, **kwargs):
+            if str(path).endswith(".incidents"):
+                raise WriteError("Cannot persist replacement approval")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_approval):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.incident_id, mode=4, settings=preview.settings,
+                                   confirmed=True, expected_preview=preview)
+        self.assertEqual(await startup.incidents.snapshot(), original)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4, settings=preview.settings,
+                         confirmed=True, expected_preview=preview), "normal")
+        data = await startup.incidents.snapshot()
+        self.assertEqual(data["approval_history"][preview.incident_id],
+                         [original["repairs"][preview.incident_id]])
+        self.assertEqual(data["repairs"][preview.incident_id]["settings"][0]["minimum"], 190)
+        self.assertEqual(switch.calls, [])

@@ -263,6 +263,13 @@
             "data": {
               "confirmed": "Je confirme la reprise"
             }
+          },
+          "reapprove": {
+            "title": "Remplacer explicitement l'accord incompatible",
+            "description": "L'ancien accord (mode {old_mode}) n'est plus compatible avec le mode ou les limites actuelles. Il sera conservé dans l'historique.\n\nAncien accord :\n{old_settings}\n\nNouvel accord (mode {mode}) :\n{settings}\n\nValeurs : consigne | marche (1/0) | nuit (1/0). Aucun changement de mode ni nouvelle coupure.",
+            "data": {
+              "confirmed": "Je confirme le nouvel accord"
+            }
           }
         },
         "error": {
@@ -324,6 +331,13 @@
             "description": "Mode {mode}. Paramètres déjà approuvés : consigne | marche (1/0) | nuit (1/0).\n\n{settings}\n\nReprendre sans modifier l'accord existant.",
             "data": {
               "confirmed": "Je confirme la reprise"
+            }
+          },
+          "reapprove": {
+            "title": "Remplacer explicitement l'accord incompatible",
+            "description": "L'ancien accord (mode {old_mode}) n'est plus compatible avec le mode ou les limites actuelles. Il sera conservé dans l'historique.\n\nAncien accord :\n{old_settings}\n\nNouvel accord (mode {mode}) :\n{settings}\n\nValeurs : consigne | marche (1/0) | nuit (1/0). Aucun changement de mode ni nouvelle coupure.",
+            "data": {
+              "confirmed": "Je confirme le nouvel accord"
             }
           }
         },

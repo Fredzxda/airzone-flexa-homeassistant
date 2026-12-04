@@ -263,6 +263,13 @@
             "data": {
               "confirmed": "I confirm resuming"
             }
+          },
+          "reapprove": {
+            "title": "Explicitly replace incompatible approval",
+            "description": "The previous approval (mode {old_mode}) is incompatible with the current mode or limits. It will be retained in history.\n\nPrevious approval:\n{old_settings}\n\nNew approval (mode {mode}):\n{settings}\n\nValues: target | enabled (1/0) | night (1/0). No mode change or new power cut.",
+            "data": {
+              "confirmed": "I confirm the new approval"
+            }
           }
         },
         "error": {
@@ -324,6 +331,13 @@
             "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\n\n{settings}\n\nResume without changing the saved approval.",
             "data": {
               "confirmed": "I confirm resuming"
+            }
+          },
+          "reapprove": {
+            "title": "Explicitly replace incompatible approval",
+            "description": "The previous approval (mode {old_mode}) is incompatible with the current mode or limits. It will be retained in history.\n\nPrevious approval:\n{old_settings}\n\nNew approval (mode {mode}):\n{settings}\n\nValues: target | enabled (1/0) | night (1/0). No mode change or new power cut.",
+            "data": {
+              "confirmed": "I confirm the new approval"
             }
           }
         },

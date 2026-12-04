@@ -18,7 +18,7 @@ or verified on physical hardware.
 - [x] Missing or incomplete inventory (complete readable peer set).
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
-- [ ] Persistent multiple-incident handling and priority coordination (first increment, clean identity changes and matching ON priority validated at `0466235`; durable electrical revision for stale settings previews added, pending CI; incompatible saved approval review and remaining multi-incident fault cases still open).
+- [ ] Persistent multiple-incident handling and priority coordination (first increment, clean identity changes and matching ON priority validated at `0466235`; durable electrical revision validated at `7415cb4`; incompatible saved approval review implemented, pending CI; remaining multi-incident fault cases still open).
 - [ ] Combined journal damage and global recovery.
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 

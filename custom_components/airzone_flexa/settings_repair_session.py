@@ -29,24 +29,40 @@ class SettingsRepairSession:
             mode = await self.repair._read(owner, SYSTEM_MODE) & MODE_MASK
         return mode
 
+    @staticmethod
+    def _incompatible(prepared, mode, live):
+        if prepared is None:
+            return False
+        def scope(settings):
+            return tuple(sorted((z.zone, z.minimum, z.maximum) for z in settings))
+        return prepared[0] != mode or scope(prepared[1]) != scope(live)
+
     async def _check_preview(self, owner, incident, mode, prepared, expected):
         if expected is None:
-            return
+            return False
         if expected.incident_id != incident.incident_id or expected.mode != mode:
             raise RepairError("Stale settings preview")
         if expected.electrical_revision != await self.incidents.electrical_revision():
             raise RepairError("Electrical intervention changed since preview")
-        approval = None if prepared is None else prepared[1]
-        if approval != expected.approved:
+        if expected.approval_revision != await self.incidents.approval_revision(incident):
+            raise RepairError("Saved approval revision changed")
+        replacing = expected.superseded is not None
+        if replacing:
+            if prepared != expected.superseded or expected.approved is not None:
+                raise RepairError("Saved approval changed")
+        elif (None if prepared is None else prepared[1]) != expected.approved:
             raise RepairError("Saved approval changed")
-        if prepared is None:
+        if prepared is None or replacing:
             live = await self.repair.read_live(owner=owner, mode=mode)
+            if replacing and not self._incompatible(prepared, mode, live):
+                raise RepairError("Saved approval is compatible; resume it instead")
             shown = expected.live if hasattr(expected, "live") else expected.settings
             def relevant(z):
                 return (z.zone, z.minimum, z.maximum, z.target,
                         z.state & (ENABLED_MASK | NIGHT_MASK))
             if tuple(map(relevant, live)) != tuple(map(relevant, shown)):
                 raise RepairError("Live settings changed since preview")
+        return replacing
 
     @asynccontextmanager
     async def _owned(self):

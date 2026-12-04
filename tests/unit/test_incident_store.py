@@ -135,3 +135,32 @@ class IncidentTests(unittest.IsolatedAsyncioTestCase):
             storage.data["deferred"] = deferred
             with self.assertRaises(ValueError):
                 await store.snapshot()
+
+    async def test_replace_approval_is_atomic_and_preserves_history(self):
+        from custom_components.airzone_flexa.restoration import ZoneSettings
+        storage = Storage()
+        store = IncidentStore(storage, controller_id="flexa")
+        incident = await store.open("invalid_settings", {"kind": "conflicting_settings"})
+        await store.archive(incident)
+        first = (ZoneSettings(1, 180, 300, 220, 1),)
+        second = (ZoneSettings(1, 190, 300, 240, 1),)
+        await store.prepare_settings(incident, first, mode=4, zones=(1,))
+        before = deepcopy(storage.data)
+        with self.assertRaises(ValueError):
+            await store.prepare_settings(incident, second, mode=1, zones=(1,))
+        storage.fail = True
+        with self.assertRaises(OSError):
+            await store.prepare_settings(incident, second, mode=1, zones=(1,),
+                replace_expected=(4, first), expected_revision=0)
+        self.assertEqual(storage.data, before)
+        storage.fail = False
+        await store.prepare_settings(incident, second, mode=1, zones=(1,),
+            replace_expected=(4, first), expected_revision=0)
+        store = IncidentStore(storage, controller_id="flexa")
+        self.assertEqual(await store.prepared_settings(incident), (1, second))
+        self.assertEqual(await store.approval_revision(incident), 1)
+        self.assertEqual((await store.snapshot())["approval_history"][incident.incident_id],
+                         [before["repairs"][incident.incident_id]])
+        with self.assertRaises(ValueError):
+            await store.prepare_settings(incident, first, mode=4, zones=(1,),
+                replace_expected=(1, second), expected_revision=0)
