@@ -86,6 +86,10 @@ class SettingsRepairFlow(RepairsFlow):
                 "minimum": f"{live.minimum / 10:.1f}",
                 "maximum": f"{live.maximum / 10:.1f}",
                 "checkpoint": _describe(sources.get("1")),
+                "checkpoint_switch": (getattr(self.preview, "checkpoint_switch", None)
+                                      or "—"),
+                "current_switch": (getattr(self.preview, "current_switch", None)
+                                   or "—"),
                 "legacy": _describe(sources.get("2")),
                 "live": _describe(live)}, errors=errors)
 

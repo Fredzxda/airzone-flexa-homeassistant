@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from .settings_repair_session import SettingsRepairSession
 from .repair_settings import RepairError
 from .restoration import ZoneSettings, plan
-from .recovery_checkpoint import RecoveryCheckpoint
+from .historical_settings import historical_settings
 from .legacy_retirement import LegacyRetirement
 from .checkpoint_retirement import CheckpointRetirement
 from .incident_closure import SettingsIncidentClosure
@@ -21,6 +21,9 @@ class SettingsConflictPreview:
     live: tuple[ZoneSettings, ...]
     approved: tuple[ZoneSettings, ...] | None
     invalid_sources: tuple[str, ...]
+    checkpoint_switch: str | None = None
+    checkpoint_historical: bool = False
+    current_switch: str | None = None
 
 
 def _same(left, right):
@@ -54,12 +57,18 @@ class ConflictingSettingsRepair(SettingsRepairSession):
     def _candidates(self, raw, mode):
         invalid = []
         checkpoint = legacy = None
+        checkpoint_switch = None
+        historical = False
         if raw["checkpoint"] is not None:
             try:
-                saved = RecoveryCheckpoint.restore(raw["checkpoint"], **self.checkpoints.identity)
+                saved = historical_settings(raw["checkpoint"],
+                    controller_id=self.checkpoints.identity["controller_id"],
+                    zones=self.repair.zones)
                 if saved.mode != mode:
                     raise ValueError("Saved operating mode differs")
-                checkpoint = tuple(sorted(saved.settings, key=lambda z: z.zone))
+                checkpoint = saved.settings
+                checkpoint_switch = saved.switch_id
+                historical = saved.switch_id != self.power.switch_id
             except (ValueError, KeyError, TypeError, AttributeError):
                 invalid.append("checkpoint")
         if raw["legacy"] is not None:
@@ -79,7 +88,7 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             except (ValueError, KeyError, TypeError, AttributeError):
                 legacy = None
                 invalid.append("legacy")
-        return checkpoint, legacy, tuple(invalid)
+        return checkpoint, legacy, tuple(invalid), checkpoint_switch, historical
 
     async def _incident(self, incident_id=None):
         data = await self.incidents.snapshot()
@@ -115,8 +124,8 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             live = await self.repair.read_live(owner=owner, mode=mode)
             if incident is None:
                 original = current
-                checkpoint, legacy, invalid = self._candidates(original, mode)
-                if not invalid and (checkpoint is None or legacy is None):
+                checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
+                if not invalid and not historical and (checkpoint is None or legacy is None):
                     raise RepairError("No conflicting or invalid settings obligation")
                 incident = await self.incidents.open("invalid_settings",
                     {"kind": "conflicting_settings", **original})
@@ -127,9 +136,10 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                 if prepared is not None and prepared[0] != mode:
                     raise RepairError("Approved operating mode changed")
                 approved = None if prepared is None else prepared[1]
-                checkpoint, legacy, invalid = self._candidates(original, mode)
+                checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
             return SettingsConflictPreview(incident.incident_id, mode, checkpoint,
-                                           legacy, live, approved, invalid)
+                                           legacy, live, approved, invalid,
+                                           checkpoint_switch, historical, self.power.switch_id)
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
                     expected_preview=None):
@@ -142,6 +152,8 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                 raise RepairError("Stale intervention")
             prepared = await self.incidents.prepared_settings(incident)
             self._require_unchanged(current, original, approved=prepared is not None)
+            if expected_preview is not None and expected_preview.current_switch != self.power.switch_id:
+                raise RepairError("Configured switch changed since preview")
             await self._check_preview(owner, incident, mode, prepared, expected_preview)
             if prepared is None:
                 if settings is None:

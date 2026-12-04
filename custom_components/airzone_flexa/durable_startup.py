@@ -2,6 +2,7 @@
 import asyncio
 from .power import PowerError
 from .retry_fault import TransientRecoveryFailure
+from .historical_settings import historical_settings
 
 
 class DurableStartup:
@@ -100,6 +101,23 @@ class DurableStartup:
                     active = await self.incidents.current_incident()
                     if active is not None:
                         return "incident"
+                    # A compatible prior-switch snapshot is historical data,
+                    # not a checkpoint to replay. Route to fresh settings
+                    # approval even if no switch-change incident was created.
+                    raw = await self.checkpoints.raw_checkpoint()
+                    if (isinstance(raw, dict) and "switch_id" in raw
+                            and raw["switch_id"] != self.journal.switch_id):
+                        if unconfirmed:
+                            self.retryable = True
+                            return "power_recovery_required"
+                        current_marker = await self.journal.raw_marker()
+                        if (current_marker is None or current_marker["pending"]
+                                or current_marker["switch_id"] != self.journal.switch_id):
+                            return "switch_intervention"
+                        historical_settings(raw,
+                            controller_id=self.checkpoints.identity["controller_id"],
+                            zones=self.checkpoints.identity["zones"])
+                        return "conflicting_settings"
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
                 incident = await self.incidents.current_incident()

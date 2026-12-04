@@ -236,7 +236,7 @@
         "step": {
           "zone": {
             "title": "Sélection des paramètres",
-            "description": "Zone {zone} — limites {minimum} à {maximum} °C. Valeurs : consigne | marche (1) / arrêt (0) | nuit (1/0).\n\n1 — Réinitialisation : {checkpoint}\n\n2 — Restauration : {legacy}\n\n3 — Flexa actuelle : {live}\n\n4 — Personnaliser. Un tiret indique une source indisponible ou des limites incompatibles.",
+            "description": "Zone {zone} — limites {minimum} à {maximum} °C. Valeurs : consigne | marche (1) / arrêt (0) | nuit (1/0).\n\n1 — Réinitialisation : {checkpoint}\n\n2 — Restauration : {legacy}\n\n3 — Flexa actuelle : {live}\n\n4 — Personnaliser. Un tiret indique une source indisponible ou des limites incompatibles.\n\nSwitch de la sauvegarde : {checkpoint_switch}. Switch actuel : {current_switch}. Un tiret signifie sans switch ou source indisponible. Si les identités diffèrent, seuls les paramètres de zone sont réutilisables ; aucune ancienne autorisation électrique n'est reprise.",
             "data": {
               "source": "Source à conserver (1 à 4)"
             }

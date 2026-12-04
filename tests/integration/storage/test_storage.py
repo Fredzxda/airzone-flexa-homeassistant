@@ -2290,3 +2290,165 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await journals.power.raw_marker(), {"pending": False, "switch_id": None})
         self.assertTrue(startup.manager.suspended)
         await bridge.close()
+
+    async def prior_switch_settings_fixture(self):
+        old_id, startup, bus, switch, bridge = await self.native_switch_fixture(checkpoint=True)
+        original = await startup.checkpoints.raw_checkpoint()
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "use_new_switch", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(switch.calls, [True])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        return original, startup, bus, switch
+
+    async def test_native_prior_switch_snapshot_is_selectable_without_new_power_command(self):
+        original, startup, bus, switch = await self.prior_switch_settings_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish(await bridge._route("incident"))
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["step_id"], "zone")
+        self.assertEqual(form["description_placeholders"]["checkpoint_switch"], original["switch_id"])
+        self.assertEqual(form["description_placeholders"]["current_switch"], self.switch_id)
+        self.assertIn("22.0", form["description_placeholders"]["checkpoint"])
+        self.assertEqual((await flow.async_step_zone({"source": "1"}))["step_id"], "confirm")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(bridge.status, "degraded")
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        data = await startup.incidents.snapshot()
+        self.assertIn(original, data["checkpoint_evidence"].values())
+        await bridge.close()
+
+    async def test_prior_switch_saved_approval_survives_interrupted_restore(self):
+        original, startup, bus, switch = await self.prior_switch_settings_fixture()
+        async def verify():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        preview = await repair.preview(mode=4)
+        self.assertTrue(preview.checkpoint_historical)
+        self.assertEqual(preview.checkpoint, self.settings)
+        async def fail(address, value):
+            raise TransportError("Temporary restoration failure")
+        bus.write = fail
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4, settings=preview.checkpoint,
+                               confirmed=True, expected_preview=preview)
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), original)
+        self.assertEqual(switch.calls, [])
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        resumed = await repair.preview(mode=4)
+        self.assertEqual(resumed.approved, self.settings)
+        self.assertEqual(resumed.incident_id, preview.incident_id)
+        self.assertEqual(await repair.apply(resumed.incident_id, mode=4,
+                         confirmed=True, expected_preview=resumed), "degraded")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+
+    async def test_prior_switch_candidate_rejects_mode_and_incompatible_limits(self):
+        _, startup, bus, switch = await self.prior_switch_settings_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        bus.words[0] = 1
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["checkpoint"], "—")
+        self.assertEqual((await flow.async_step_zone({"source": "1"}))["errors"]["source"], "invalid_source")
+        bus.words[0] = 4
+        bus.words[257] = 190
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["checkpoint"], "—")
+        self.assertEqual((await flow.async_step_zone({"source": "1"}))["errors"]["source"], "invalid_source")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_prior_switch_stale_live_values_refuse_historical_approval(self):
+        original, startup, bus, switch = await self.prior_switch_settings_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        await flow.async_step_zone({"source": "1"})
+        bus.words[259] = 231
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), original)
+        self.assertEqual(bus.words[259], 231)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_prior_switch_removed_routes_to_explicit_review_without_switch(self):
+        journals = await self.provision_inventory()
+        original = await self.seed_checkpoint("minimum")
+        await journals.power.mark_pending(True)
+        self.switch_id = None
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        bus.words.update({256: 6, 259: 230})
+        manager = CommandManager(bus)
+        startup = DurableStartup(manager, None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        await bridge.close()
+        async def verify():
+            return True
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        preview = await repair.preview(mode=4)
+        self.assertTrue(preview.checkpoint_historical)
+        self.assertEqual(preview.checkpoint, self.settings)
+        self.assertIsNone(preview.current_switch)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.checkpoint, confirmed=True,
+                         expected_preview=preview), "normal")
+        self.assertEqual(bus.words[259], 220)
+        self.assertIn(original.export(), (await journals.incidents.snapshot())[
+                      "checkpoint_evidence"].values())
+
+    async def test_prior_switch_snapshot_with_current_power_marker_needs_review(self):
+        journals = await self.provision_inventory()
+        original = await self.seed_checkpoint("minimum")
+        self.switch_id = "switch.replacement"
+        # Current electrical identity independently confirmed; prior snapshot
+        # remains untouched and there is no existing settings incident.
+        await journals.power.store.async_save(
+            {"pending": False, "switch_id": self.switch_id, "incoherent": True})
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "conflicting_settings")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        async def verify():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.checkpoint, self.settings)
+        self.assertTrue(preview.checkpoint_historical)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.checkpoint, confirmed=True), "degraded")
+        self.assertEqual(bus.words[259], 220)
+        self.assertIn(original.export(), (await startup.incidents.snapshot())[
+                      "checkpoint_evidence"].values())
+        self.assertEqual(switch.calls, [])

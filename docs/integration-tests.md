@@ -410,3 +410,24 @@ and no switch. The preceding diagnostic fixture now exercises both unknown
 and off explicitly. Corrupt peer journals, existing unrelated incidents,
 old unsupported switch incident formats and the runtime/actual frontend
 remain separate work. Normal burst reads are unchanged.
+
+## Historical settings after switch change
+
+HistoricalSettings extracts only immutable zone values, mode and original
+switch identity from a validated checkpoint. It does not expose a recovery
+stage or recovery ID; strict executable checkpoint restore remains unchanged.
+The trusted controller identity and complete configured zones are mandatory.
+The candidate must match current mode, and the per-zone selector excludes
+incompatible limits. Final settings approval, fresh live verification,
+archival of original evidence and restricted target/state restoration use
+the existing settings repair engine. Prior switch snapshots are not rebound
+or replayed automatically; current electrical identity must already be
+verified. When the current marker matches but a historical snapshot remains
+without an incident, strict startup routes to a fresh settings review.
+Existing saved approvals are resumed unchanged. Three TU and six real-storage
+TI cover every stage, foreign/invalid data, replacement and removal, restart
+after failed restoration, incompatible mode/limits, stale values and routing.
+A configured replacement retains the electrical requalification hold.
+The broader no-pending clean electrical identity mismatch, simultaneous
+incidents, damaged peers, stopped settings mode and runtime/frontend remain
+separate work. No ordinary polling or automatic power cycle changes.

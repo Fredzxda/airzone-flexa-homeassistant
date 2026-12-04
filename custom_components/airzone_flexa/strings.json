@@ -236,7 +236,7 @@
         "step": {
           "zone": {
             "title": "Select settings",
-            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\n\n1 — Checkpoint: {checkpoint}\n\n2 — Restoration: {legacy}\n\n3 — Current Flexa: {live}\n\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
+            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\n\n1 — Checkpoint: {checkpoint}\n\n2 — Restoration: {legacy}\n\n3 — Current Flexa: {live}\n\n4 — Custom. A dash denotes an unavailable source or incompatible limits.\n\nSaved switch: {checkpoint_switch}. Current switch: {current_switch}. A dash means no switch or unavailable source. If identities differ, only zone settings may be reused; no previous electrical authorization is carried over.",
             "data": {
               "source": "Source to keep (1 to 4)"
             }
