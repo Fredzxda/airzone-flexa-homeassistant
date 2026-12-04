@@ -13,7 +13,6 @@
   "issues": {
     "retry_exhausted": {
       "title": "Automatic recovery exhausted",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -35,7 +34,6 @@
     },
     "temporary_failure": {
       "title": "Temporary recovery failure",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -57,7 +55,6 @@
     },
     "power_recovery_required": {
       "title": "Power recovery required",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -79,7 +76,6 @@
     },
     "settings_recovery_required": {
       "title": "Settings recovery required",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -101,7 +97,6 @@
     },
     "inventory_repaired": {
       "title": "Inventory rebuilt; resume recovery",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -123,7 +118,6 @@
     },
     "power_repaired": {
       "title": "Power journal rebuilt; resume recovery",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -145,7 +139,6 @@
     },
     "inventory_damage": {
       "title": "Inventory missing or damaged",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -167,7 +160,6 @@
     },
     "incident_journal_damage": {
       "title": "Incident journal missing or damaged",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -189,7 +181,6 @@
     },
     "incident_history_review": {
       "title": "Review settings after lost incident history",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
       "fix_flow": {
         "step": {
           "confirm": {

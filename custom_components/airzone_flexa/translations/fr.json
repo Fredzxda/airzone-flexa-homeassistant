@@ -13,7 +13,6 @@
   "issues": {
     "retry_exhausted": {
       "title": "Reprise automatique épuisée",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -35,7 +34,6 @@
     },
     "temporary_failure": {
       "title": "Panne temporaire pendant la reprise",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -57,7 +55,6 @@
     },
     "power_recovery_required": {
       "title": "Réalimentation nécessaire",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -79,7 +76,6 @@
     },
     "settings_recovery_required": {
       "title": "Restauration des paramètres nécessaire",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -101,7 +97,6 @@
     },
     "inventory_repaired": {
       "title": "Inventaire reconstruit : reprendre la récupération",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -123,7 +118,6 @@
     },
     "power_repaired": {
       "title": "Journal électrique reconstruit : reprendre la récupération",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -145,7 +139,6 @@
     },
     "inventory_damage": {
       "title": "Inventaire manquant ou endommagé",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -167,7 +160,6 @@
     },
     "incident_journal_damage": {
       "title": "Journal des incidents manquant ou endommagé",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -189,7 +181,6 @@
     },
     "incident_history_review": {
       "title": "Vérifier les paramètres après perte des incidents",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
       "fix_flow": {
         "step": {
           "confirm": {
