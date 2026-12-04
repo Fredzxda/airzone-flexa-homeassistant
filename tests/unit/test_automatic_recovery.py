@@ -5,11 +5,11 @@ from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
 from custom_components.airzone_flexa.maintenance import Failure
 from custom_components.airzone_flexa.power import PowerError
-from test_durable_startup import StartupTests
+import test_durable_startup
 
 
 class AutomaticRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    setup_case = StartupTests.setup_case
+    setup_case = test_durable_startup.StartupTests.setup_case
 
     def coordinator(self, startup):
         self.delays = []
