@@ -2681,6 +2681,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         await startup.journal.mark_pending(True)
         startup, bus, switch = self.strict_startup()
         switch.enabled = False
+        original_set_power = switch.set_power
         async def unconfirmed(enabled):
             switch.calls.append(enabled)
             raise OSError("Temporary ON failure")
@@ -2692,8 +2693,8 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await startup.incidents.snapshot())["repairs"], original["repairs"])
         self.assertEqual(bus.words[259], 230)
         self.assertEqual(switch.calls, [True] * 3)
-        switch.enabled = True
+        switch.set_power = original_set_power
         self.assertEqual(await startup.retry(), "incident")
         self.assertFalse(await startup.journal.pending())
         self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
-        self.assertEqual(switch.calls, [True] * 3)
+        self.assertEqual(switch.calls, [True] * 4)
