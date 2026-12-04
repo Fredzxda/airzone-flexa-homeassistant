@@ -71,7 +71,7 @@ class GlobalRecoveryRecord:
 
     def _validate_snapshot(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
-        if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision"} not in (
+        if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision", "retirement_resume_phase"} not in (
                 fields, fields | {"power_confirmation"},
                 fields | {"power_confirmation", "settings_approval"}):
             raise ValueError("Invalid global recovery record")
@@ -79,12 +79,16 @@ class GlobalRecoveryRecord:
             raise ValueError("Unsupported global recovery version")
         if (data["phase"] not in ("archived", "power_confirmed", "reconstructing",
                                   "reconstructed", "settings_approved", "settings_restoring",
-                                  "settings_verified", "retiring", "obligations_reconciled")
+                                  "settings_verified", "retiring", "obligations_reconciled", "retirement_rechecking")
                 or ("power_confirmation" in data) != (data["phase"] != "archived")
                 or ("settings_approval" in data) != (data["phase"] in (
                     "settings_approved", "settings_restoring", "settings_verified",
-                    "retiring", "obligations_reconciled"))):
+                    "retiring", "obligations_reconciled", "retirement_rechecking"))):
             raise ValueError("Unsupported global recovery phase")
+        if (("retirement_resume_phase" in data) != (data["phase"] == "retirement_rechecking")
+                or (data["phase"] == "retirement_rechecking" and
+                    data["retirement_resume_phase"] not in ("retiring", "obligations_reconciled"))):
+            raise ValueError("Invalid retirement recheck phase")
         if UUID(data["recovery_id"]).hex != data["recovery_id"]:
             raise ValueError("Invalid global recovery identity")
         scope = data["scope"]
@@ -152,7 +156,7 @@ class GlobalRecoveryRecord:
                         or any(c not in "0123456789abcdef" for c in proof["power_digest"])))):
                 raise ValueError("Invalid global electrical confirmation")
         if data["phase"] in ("settings_approved", "settings_restoring", "settings_verified",
-                             "retiring", "obligations_reconciled"):
+                             "retiring", "obligations_reconciled", "retirement_rechecking"):
             self._validate_approval(data["settings_approval"], scope)
         revision = data.get("settings_revision", 0)
         history = data.get("settings_history", [])
@@ -266,6 +270,31 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global settings revision unverified")
+        return updated
+
+    async def begin_retirement_recheck(self, expected):
+        if (expected["phase"] not in ("retiring", "obligations_reconciled")
+                or await self.load() != expected):
+            raise RepairError("Retirement recheck phase changed")
+        updated = {**expected, "phase": "retirement_rechecking",
+                   "retirement_resume_phase": expected["phase"],
+                   "settings_revision": expected.get("settings_revision", 0) + 1,
+                   "settings_history": expected.get("settings_history", [])}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Retirement recheck intent unverified")
+        return updated
+
+    async def finish_retirement_recheck(self, expected):
+        if expected["phase"] != "retirement_rechecking" or await self.load() != expected:
+            raise RepairError("Retirement recheck phase changed")
+        updated = dict(expected)
+        updated["phase"] = updated.pop("retirement_resume_phase")
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Retirement recheck completion unverified")
         return updated
 
     async def advance_retirement(self, expected, phase):
