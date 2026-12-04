@@ -246,3 +246,26 @@ and a no-switch installation. The existing active incident is never displaced;
 combined incident/power loss, unsupported envelopes or semantically invalid
 power payloads, and incomplete inventory require separate repair paths.
 Runtime must implement the trusted identity callback and UI routing.
+
+## Lost incident history
+
+IncidentJournalRepair is a storage-only repair for absent or malformed incident
+journals. An explicit approval token binds the damaged bytes, storage identity
+and all surviving electrical/settings obligations. Reconstruction writes only
+the incident journal, atomically including the exact malformed bytes (base64,
+up to the existing 1 MiB limit), raw surviving obligations and a durable
+history-loss review hold. The original lost history cannot be reconstructed
+from the remaining files. No switch or Modbus command is issued.
+Startup retains priority for matching pending ON obligations but refuses
+automatic settings replay while the hold exists: a surviving old snapshot
+might predate a lost approval. An explicit prepare_settings_review atomically
+converts the hold into a new conflicting-settings incident, even if no saved
+settings remain; the existing verified settings repair must collect fresh
+approval and verify live values before retirement. Existing separate incidents
+retain priority. Seven real-storage TI cover surviving snapshots, exact archive,
+changed evidence, failed reconstruction, pending electrical obligation and
+optional switch. No automatic reconstruction of unknown schema versions or
+valid JSON with malformed incident payloads; simultaneous missing/unreadable
+peer journals require separate handling. Review uses existing supported
+settings modes and runtime verification callback. Runtime must serialize all
+mutations and wire the native Repairs UI. No periodic reads added.

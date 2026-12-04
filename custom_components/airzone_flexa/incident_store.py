@@ -44,7 +44,35 @@ class IncidentStore:
             if incident_id not in ids:
                 raise ValueError("Orphan repair record")
             self._decode_repair(repair)
+        review = data.get("history_loss_review")
+        if review is not None:
+            if (not isinstance(review, str) or not any(
+                    record["incident_id"] == review
+                    and record["reason"] == "invalid_settings"
+                    and record["evidence"].get("kind") == "incident_history_loss"
+                    for record in data["archives"])):
+                raise ValueError("Invalid history loss review")
         return clone(data)
+
+    async def history_review_required(self):
+        async with self.lock:
+            return (await self._load()).get("history_loss_review") is not None
+
+    async def begin_history_review(self, *, checkpoint, legacy):
+        """Atomically exchange the history-loss hold for a settings incident."""
+        async with self.lock:
+            data = await self._load()
+            review = data.get("history_loss_review")
+            if review is None or data["active"] is not None:
+                raise ValueError("History review unavailable")
+            incident = Intervention("invalid_settings", uuid.uuid4().hex)
+            data["active"] = dict(reason=incident.reason,
+                incident_id=incident.incident_id,
+                evidence=clone({"kind": "conflicting_settings",
+                                "checkpoint": checkpoint, "legacy": legacy}))
+            del data["history_loss_review"]
+            await self.storage.async_save(data)
+            return incident
 
     async def current_incident(self):
         async with self.lock:

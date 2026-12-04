@@ -73,6 +73,15 @@ class DurableStartup:
                 # attempt. Only now require the remaining inventory to be intact.
                 if self.inventory is not None:
                     await self.inventory.validate()
+                    if await self.incidents.history_review_required():
+                        # Lost approvals cannot be inferred from surviving snapshots.
+                        # Electrical recovery retains priority, but never replay
+                        # settings until a new explicit review is established.
+                        if unconfirmed:
+                            return "power_recovery_required"
+                        if await self.incidents.current_incident() is not None:
+                            return "incident"
+                        return "incident_history_review"
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
                 incident = await self.incidents.current_incident()

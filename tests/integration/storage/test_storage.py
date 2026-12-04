@@ -16,6 +16,7 @@ from custom_components.airzone_flexa.journal_inventory import JournalInventory, 
 from custom_components.airzone_flexa.missing_settings_repair import MissingSettingsRepair
 from custom_components.airzone_flexa.conflicting_settings_repair import ConflictingSettingsRepair
 from custom_components.airzone_flexa.power_journal_repair import PowerJournalRepair
+from custom_components.airzone_flexa.incident_journal_repair import IncidentJournalRepair
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
@@ -1330,4 +1331,150 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await startup.retry(), "normal")
         self.assertEqual(await journals.power.raw_marker(),
                          {"pending": False, "switch_id": None})
+        self.assertFalse(manager.suspended)
+
+    async def lost_incident_fixture(self, *, raw=None, checkpoint=False, legacy=False):
+        journals = await self.provision_inventory()
+        if checkpoint:
+            await self.seed_checkpoint("minimum")
+        if legacy:
+            await journals.legacy.save([asdict(zone) for zone in self.settings])
+        path = journals.incidents.storage.path
+        if raw is None:
+            await asyncio.to_thread(path.unlink)
+        else:
+            await asyncio.to_thread(path.write_bytes, raw)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        return path, startup, bus, switch, IncidentJournalRepair(startup)
+
+    async def test_lost_incidents_preserve_both_settings_obligations_and_hold(self):
+        _, startup, bus, switch, repair = await self.lost_incident_fixture(
+            checkpoint=True, legacy=True)
+        checkpoint = await startup.checkpoints.raw_checkpoint()
+        legacy = await startup.legacy.load()
+        preview = await repair.preview()
+        self.assertTrue(preview.checkpoint_present)
+        self.assertTrue(preview.legacy_present)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token)
+        self.assertEqual(await repair.apply(preview.token, confirmed=True),
+                         "incident_history_review")
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), checkpoint)
+        self.assertEqual(await startup.legacy.load(), legacy)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident_history_review")
+        self.assertTrue(startup.manager.suspended)
+        repair = IncidentJournalRepair(startup)
+        incident = await repair.prepare_settings_review(confirmed=True)
+        self.assertEqual(await startup.incidents.current_incident(), incident)
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), checkpoint)
+        self.assertEqual(await startup.legacy.load(), legacy)
+        self.assertEqual(await startup.retry(), "incident")
+        async def verify_power():
+            return await switch.state() == "on"
+        settings_repair = ConflictingSettingsRepair(startup, (1,), verify_power)
+        preview = await settings_repair.preview(mode=4)
+        self.assertIsNone(preview.approved)
+        self.assertEqual(await settings_repair.apply(preview.incident_id, mode=4,
+                         settings=preview.live, confirmed=True), "normal")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_corrupt_incidents_exact_bytes_survive_reconstruction(self):
+        raw = b'\xff{"repairs":'
+        path, startup, bus, switch, repair = await self.lost_incident_fixture(raw=raw)
+        preview = await repair.preview()
+        self.assertEqual(preview.damage, "corrupt")
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        await repair.apply(preview.token, confirmed=True)
+        data = await startup.incidents.snapshot()
+        evidence = data["archives"][0]["evidence"]
+        self.assertEqual(base64.b64decode(evidence["damage"]["bytes"]), raw)
+        self.assertIsNone(data["active"])
+        self.assertEqual(await startup.retry(), "incident_history_review")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+
+    async def test_incident_repair_stale_obligation_refuses_reconstruction(self):
+        path, startup, bus, switch, repair = await self.lost_incident_fixture()
+        preview = await repair.preview()
+        await startup.legacy.save([asdict(zone) for zone in self.settings])
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token, confirmed=True)
+        self.assertFalse(path.exists())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_incident_repair_changed_corrupt_bytes_refused(self):
+        path, startup, _, switch, repair = await self.lost_incident_fixture(raw=b'{"old":')
+        preview = await repair.preview()
+        await asyncio.to_thread(path.write_bytes, b'{"new":')
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), b'{"new":')
+        self.assertEqual(switch.calls, [])
+
+    async def test_incident_reconstruction_write_failure_keeps_original(self):
+        raw = b'{"broken":'
+        path, startup, _, switch, repair = await self.lost_incident_fixture(raw=raw)
+        preview = await repair.preview()
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=WriteError("Cannot reconstruct incidents")):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        await repair.apply(preview.token, confirmed=True)
+        self.assertTrue(await startup.incidents.history_review_required())
+
+    async def test_incident_repair_keeps_pending_electrical_obligation(self):
+        _, startup, bus, switch, repair = await self.lost_incident_fixture(checkpoint=True)
+        # Model a surviving pending marker while the startup is blocked.
+        marker = {"pending": True, "switch_id": self.switch_id}
+        await startup.journal.store.async_save(marker)
+        preview = await repair.preview()
+        self.assertTrue(preview.power_pending)
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await startup.journal.raw_marker(), marker)
+        with self.assertRaises(RepairError):
+            await repair.prepare_settings_review(confirmed=True)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(await startup.retry(), "incident_history_review")
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        self.assertIsNotNone(await startup.checkpoints.load())
+        self.assertEqual(bus.words[259], 230)
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_incident_repair_without_switch_still_requires_fresh_review(self):
+        self.switch_id = None
+        journals = await self.provision_inventory()
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        manager = CommandManager(bus)
+        startup = DurableStartup(manager, None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        with self.assertRaises(StorageError):
+            await startup.run()
+        repair = IncidentJournalRepair(startup)
+        preview = await repair.preview()
+        await repair.apply(preview.token, confirmed=True)
+        self.assertEqual(await startup.retry(), "incident_history_review")
+        await repair.prepare_settings_review(confirmed=True)
+        async def verify_power():
+            return True
+        settings_repair = ConflictingSettingsRepair(startup, (1,), verify_power)
+        preview = await settings_repair.preview(mode=4)
+        self.assertIsNone(preview.approved)
+        self.assertEqual(await settings_repair.apply(preview.incident_id, mode=4,
+                         settings=preview.live, confirmed=True), "normal")
         self.assertFalse(manager.suspended)
