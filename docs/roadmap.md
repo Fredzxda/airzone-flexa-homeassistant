@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `83cbb08` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 121 real-storage
+Updated 2026-12-04. Baseline: `4082968` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 123 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -18,8 +18,8 @@ or verified on physical hardware.
 - [x] Missing or incomplete inventory (complete readable peer set).
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
-- [ ] Persistent multiple-incident handling and priority coordination (first increment, clean identity changes and matching ON priority validated at `0466235`; durable electrical revision validated at `7415cb4`; incompatible saved approval review validated at `fbe50e3`; single-use retry confirmations and concurrent-flow tests validated at `72ffa77`; electrical transition fault matrices validated at `83cbb08`; settings transition fault matrices added, pending CI; final scope review still open).
-- [ ] Combined journal damage and global recovery.
+- [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -57,6 +57,14 @@ electrical issue is resolved, resume compatible existing approvals or require a
 fresh explicit review if their scope has changed. Retain all other obligations.
 
 ## Priority 3 — Global recovery from combined journal damage
+
+First increment: independently inspect exact bytes of all five journals without
+requiring a valid peer, classify envelope/payload/identity faults, retain known
+matching ON evidence, and bind the diagnosis to entry/controller/switch/zones.
+No repair or hardware action is authorized by the diagnostic alone. Oversized
+or inaccessible evidence has no comparison token; a safe archival/access
+strategy is still required. Next: independent durable recovery record, guarded
+reconstruction and explicit settings reconciliation, then native UI routing.
 
 Provide an explicit recovery workflow that inventories all five critical files,
 distinguishes missing, malformed, incompatible and inaccessible evidence, and

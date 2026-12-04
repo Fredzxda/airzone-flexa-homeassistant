@@ -20,6 +20,7 @@ from custom_components.airzone_flexa.conflicting_settings_repair import Conflict
 from custom_components.airzone_flexa.power_journal_repair import PowerJournalRepair
 from custom_components.airzone_flexa.incident_journal_repair import IncidentJournalRepair
 from custom_components.airzone_flexa.inventory_repair import InventoryRepair
+from custom_components.airzone_flexa.global_recovery_diagnosis import GlobalRecoveryInspector, MAX_DIAGNOSTIC_BYTES
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -3269,3 +3270,130 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(preview.incident_id, final["repairs"])
                 self.assertFalse(await startup.journal.pending())
                 await bridge.close()
+
+    async def test_global_diagnosis_independent_mixed_faults_and_exact_evidence(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        checkpoint = await self.seed_checkpoint("minimum")
+        await journals.legacy.save([asdict(z) for z in self.settings])
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        bad = b'\xff{"phase":'
+        manifest = self.inventory(self.hass)._store("inventory").path
+        await asyncio.to_thread(manifest.write_bytes, bad)
+        # Keep a valid foreign envelope at the restoration path.
+        foreign = json.dumps({"version": 99, "key": journals.legacy.store.key,
+                              "data": {"settings": None}}).encode()
+        await asyncio.to_thread(journals.legacy.store.path.write_bytes, foreign)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        inspector = GlobalRecoveryInspector(startup)
+        before = {name: await asyncio.to_thread(store.path.read_bytes)
+                  for name, store in inspector.stores.items() if store.path.exists()}
+        diagnosis = await inspector.inspect()
+        records = {j.name: j for j in diagnosis.journals}
+        self.assertEqual({name: j.status for name, j in records.items()},
+            {"inventory": "malformed", "power": "readable", "checkpoint": "readable",
+             "restoration": "incompatible", "incidents": "missing"})
+        self.assertTrue(diagnosis.matching_pending_on)
+        self.assertEqual(records["checkpoint"].detail, "settings_present")
+        self.assertEqual(records["inventory"].raw, bad)
+        self.assertEqual(records["restoration"].raw, foreign)
+        self.assertEqual(records["power"].raw, before["power"])
+        self.assertEqual(records["checkpoint"].raw, before["checkpoint"])
+        self.assertIsNone(records["incidents"].raw)
+        self.assertIsNotNone(diagnosis.token)
+        self.assertEqual((await inspector.inspect()).token, diagnosis.token)
+        after = {name: await asyncio.to_thread(store.path.read_bytes)
+                 for name, store in inspector.stores.items() if store.path.exists()}
+        self.assertEqual(before, after)
+        await asyncio.to_thread(manifest.write_bytes, b'{')
+        self.assertNotEqual((await inspector.inspect()).token, diagnosis.token)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_diagnosis_total_loss_and_unreadable_or_oversized_file(self):
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        inspector = GlobalRecoveryInspector(startup)
+        diagnosis = await inspector.inspect()
+        self.assertEqual([j.status for j in diagnosis.journals], ["missing"] * 5)
+        self.assertIsNone(diagnosis.matching_pending_on)
+        self.assertIsNotNone(diagnosis.token)
+        self.assertFalse((self.directory / ".storage").exists())
+        path = inspector.stores["power"].path
+        await asyncio.to_thread(path.mkdir, parents=True)
+        unreadable = await inspector.inspect()
+        self.assertEqual(unreadable.journals[1].status, "inaccessible")
+        self.assertIsNone(unreadable.token)
+        await asyncio.to_thread(path.rmdir)
+        await asyncio.to_thread(path.write_bytes, b'x' * (MAX_DIAGNOSTIC_BYTES + 1))
+        oversized = await inspector.inspect()
+        self.assertEqual(oversized.journals[1].status, "oversized")
+        self.assertIsNone(oversized.token)
+        self.assertIsNone(oversized.matching_pending_on)
+        self.assertEqual(path.stat().st_size, MAX_DIAGNOSTIC_BYTES + 1)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_global_diagnosis_identity_and_payload_validation(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        await self.seed_checkpoint("minimum")
+        await journals.legacy.save([asdict(z) for z in self.settings])
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        inspector = GlobalRecoveryInspector(startup)
+        diagnosis = await inspector.inspect()
+        records = {j.name: j for j in diagnosis.journals}
+        self.assertEqual(records["power"].detail, "different_switch_pending")
+        self.assertFalse(diagnosis.matching_pending_on)
+        self.assertEqual(records["checkpoint"].detail, "historical_switch")
+        self.assertEqual(records["restoration"].detail, "settings_present")
+        self.assertEqual(records["incidents"].detail, "no_active_incident")
+        await journals.incidents.storage.async_save({"version": 1,
+            "controller_id": "foreign", "active": None, "archives": []})
+        await journals.legacy.save([{"zone": 1, "minimum": 180, "maximum": 300,
+                                    "target": 310, "state": 1}])
+        await journals.power.store.async_save({"pending": "yes", "switch_id": "switch.flexa"})
+        diagnosis = await inspector.inspect()
+        records = {j.name: j for j in diagnosis.journals}
+        self.assertEqual(records["incidents"].detail, "foreign_controller")
+        self.assertEqual(records["incidents"].status, "incompatible")
+        self.assertEqual(records["restoration"].status, "invalid_payload")
+        self.assertEqual(records["power"].status, "invalid_payload")
+        self.assertIsNone(diagnosis.matching_pending_on)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_diagnosis_all_pairs_missing_or_malformed(self):
+        from itertools import combinations, product
+        names = ("inventory", *JOURNALS)
+        await self.provision_inventory()
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        inspector = GlobalRecoveryInspector(startup)
+        originals = {name: await asyncio.to_thread(store.path.read_bytes)
+                     for name, store in inspector.stores.items()}
+        for left, right in combinations(names, 2):
+            for faults in product(("missing", "malformed"), repeat=2):
+                with self.subTest(left=left, right=right, faults=faults):
+                    expected = dict.fromkeys(names, "readable")
+                    for name, fault in zip((left, right), faults):
+                        path = inspector.stores[name].path
+                        if fault == "missing":
+                            await asyncio.to_thread(path.unlink)
+                        else:
+                            await asyncio.to_thread(path.write_bytes, b'{')
+                        expected[name] = fault
+                    try:
+                        diagnosis = await inspector.inspect()
+                        self.assertEqual({j.name: j.status for j in diagnosis.journals}, expected)
+                        self.assertIsNotNone(diagnosis.token)
+                    finally:
+                        for name in (left, right):
+                            await asyncio.to_thread(inspector.stores[name].path.write_bytes,
+                                                    originals[name])
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+        self.assertTrue(startup.manager.suspended)

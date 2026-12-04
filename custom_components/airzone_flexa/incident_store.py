@@ -33,6 +33,11 @@ class IncidentStore:
         if data is None:
             return dict(version=1, controller_id=self.controller_id,
                         active=None, archives=[], repairs={})
+        return self.validate_payload(data)
+
+    def validate_payload(self, data):
+        """Validate one already-read incident payload without storage access."""
+        data = clone(data)
         if (type(data["version"]) is not int or data["version"] != 1
                 or data["controller_id"] != self.controller_id):
             raise ValueError("Incident storage identity or version mismatch")
