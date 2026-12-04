@@ -1,0 +1,165 @@
+"""Resolve conflicting or invalid settings snapshots without a new power cycle."""
+import json
+from dataclasses import dataclass
+
+from .settings_repair_session import SettingsRepairSession
+from .repair_settings import RepairError
+from .restoration import ZoneSettings, plan
+from .recovery_checkpoint import RecoveryCheckpoint
+from .legacy_retirement import LegacyRetirement
+from .checkpoint_retirement import CheckpointRetirement
+from .incident_closure import SettingsIncidentClosure
+from .reconciliation import RecoveryInventory
+
+
+@dataclass(frozen=True)
+class SettingsConflictPreview:
+    incident_id: str
+    mode: int
+    checkpoint: tuple[ZoneSettings, ...] | None
+    legacy: tuple[ZoneSettings, ...] | None
+    live: tuple[ZoneSettings, ...]
+    approved: tuple[ZoneSettings, ...] | None
+    invalid_sources: tuple[str, ...]
+
+
+def _same(left, right):
+    # JSON comparison preserves distinctions such as true versus 1.
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+        right, sort_keys=True, allow_nan=False)
+
+
+class ConflictingSettingsRepair(SettingsRepairSession):
+    def __init__(self, startup, zones, verify_power):
+        super().__init__(startup, zones, verify_power)
+        self.checkpoints = startup.checkpoints
+        self.legacy = startup.legacy
+        self.power = startup.journal
+        legacy = LegacyRetirement(self.incidents, self.legacy, self.checkpoints,
+                                  self.power, self.repair)
+        checkpoint = CheckpointRetirement(self.incidents, self.checkpoints, self.power,
+                                          self.legacy, self.repair)
+        inventory = RecoveryInventory(self.manager, self.power, self.checkpoints,
+                                      self.legacy, self.incidents)
+        self.closure = SettingsIncidentClosure(self.incidents, legacy, checkpoint,
+                                              inventory, self.repair)
+
+    async def _raw(self):
+        await self.startup.inventory.validate()
+        if not await self._power_confirmed():
+            raise RepairError("Electrical safety not confirmed")
+        return {"checkpoint": await self.checkpoints.raw_checkpoint(),
+                "legacy": await self.legacy.load()}
+
+    def _candidates(self, raw, mode):
+        invalid = []
+        checkpoint = legacy = None
+        if raw["checkpoint"] is not None:
+            try:
+                saved = RecoveryCheckpoint.restore(raw["checkpoint"], **self.checkpoints.identity)
+                if saved.mode != mode:
+                    raise ValueError("Saved operating mode differs")
+                checkpoint = tuple(sorted(saved.settings, key=lambda z: z.zone))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                invalid.append("checkpoint")
+        if raw["legacy"] is not None:
+            try:
+                if not isinstance(raw["legacy"], list):
+                    raise ValueError("Invalid legacy snapshot")
+                if any(not isinstance(z, dict) or set(z) != {
+                        "zone", "minimum", "maximum", "target", "state"}
+                       or any(type(v) is not int for v in z.values())
+                       for z in raw["legacy"]):
+                    raise ValueError("Invalid legacy zone")
+                legacy = tuple(sorted((ZoneSettings(**z) for z in raw["legacy"]),
+                                      key=lambda z: z.zone))
+                plan(legacy)
+                if tuple(z.zone for z in legacy) != self.repair.zones:
+                    raise ValueError("Incomplete legacy zones")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                legacy = None
+                invalid.append("legacy")
+        return checkpoint, legacy, tuple(invalid)
+
+    async def _incident(self, incident_id=None):
+        data = await self.incidents.snapshot()
+        active = data["active"]
+        if active is None:
+            if incident_id is not None:
+                raise RepairError("Stale intervention")
+            return None, None
+        evidence = active["evidence"]
+        if (active["reason"] != "invalid_settings"
+                or evidence.get("kind") != "conflicting_settings"
+                or set(evidence) != {"kind", "checkpoint", "legacy"}
+                or (incident_id is not None and active["incident_id"] != incident_id)):
+            raise RepairError("Separate or stale intervention")
+        incident = await self.incidents.current_incident()
+        if incident is None or incident.incident_id != active["incident_id"]:
+            raise RepairError("Intervention changed")
+        return incident, {name: evidence[name] for name in ("checkpoint", "legacy")}
+
+    @staticmethod
+    def _require_unchanged(current, original, *, approved):
+        # Only an approved, already archived retirement may leave a source empty.
+        for name in ("checkpoint", "legacy"):
+            if not _same(current[name], original[name]) and not (
+                    approved and current[name] is None):
+                raise RepairError("Settings evidence changed")
+
+    async def preview(self, *, mode):
+        async with self._owned() as (owner, _):
+            current = await self._raw()
+            incident, original = await self._incident()
+            live = await self.repair.read_live(owner=owner, mode=mode)
+            if incident is None:
+                original = current
+                checkpoint, legacy, invalid = self._candidates(original, mode)
+                if not invalid and (checkpoint is None or legacy is None):
+                    raise RepairError("No conflicting or invalid settings obligation")
+                incident = await self.incidents.open("invalid_settings",
+                    {"kind": "conflicting_settings", **original})
+                approved = None
+            else:
+                prepared = await self.incidents.prepared_settings(incident)
+                self._require_unchanged(current, original, approved=prepared is not None)
+                if prepared is not None and prepared[0] != mode:
+                    raise RepairError("Approved operating mode changed")
+                approved = None if prepared is None else prepared[1]
+                checkpoint, legacy, invalid = self._candidates(original, mode)
+            return SettingsConflictPreview(incident.incident_id, mode, checkpoint,
+                                           legacy, live, approved, invalid)
+
+    async def apply(self, incident_id, *, mode, settings=None, confirmed=False):
+        if confirmed is not True:
+            raise RepairError("Explicit user confirmation required")
+        async with self._owned() as (owner, outcome):
+            current = await self._raw()
+            incident, original = await self._incident(incident_id)
+            if incident is None:
+                raise RepairError("Stale intervention")
+            prepared = await self.incidents.prepared_settings(incident)
+            self._require_unchanged(current, original, approved=prepared is not None)
+            if prepared is None:
+                if settings is None:
+                    raise RepairError("Complete approved settings required")
+                settings = tuple(settings)
+                # Validate and archive both original snapshots before Modbus writes.
+                await self.repair._validate(owner, settings, mode)
+                await self.incidents.archive(incident)
+                if original["checkpoint"] is not None:
+                    await self.incidents.archive_checkpoint(incident, original["checkpoint"])
+                if original["legacy"] is not None:
+                    await self.incidents.archive_legacy(incident, original["legacy"])
+            elif settings is not None or prepared[0] != mode:
+                raise RepairError("Resume the saved approval without changes")
+            evidence = await self.incidents.snapshot()
+            if (evidence["active"] not in evidence["archives"]
+                    or evidence.get("checkpoint_evidence", {}).get(incident_id) != original["checkpoint"]
+                    or evidence.get("legacy_evidence", {}).get(incident_id) != original["legacy"]):
+                raise RepairError("Original settings evidence not archived")
+            await self.durable.restore(incident, owner=owner, mode=mode, settings=settings)
+            self._require_unchanged(await self._raw(), original, approved=True)
+            await self.closure.close(incident, owner=owner)
+            outcome["resolved"] = True
+        return await self.startup.retry()

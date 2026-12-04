@@ -198,3 +198,26 @@ malformed files, valid JSON with invalid payloads or envelopes, missing or
 corrupt power/incident/inventory files and conflicting settings need separate
 explicit repair paths. Archive copies live in the incidents journal, not an
 independent backup. Native Repairs UI remains unimplemented.
+
+## Conflicting settings repair
+
+ConflictingSettingsRepair shares the existing exclusive startup repair
+session with missing/malformed settings repair. It reads both durable
+snapshots and confirmed live values for the configured zones, exposing
+invalid snapshots as unavailable candidates while preserving their raw
+payloads. Explicit approval may use a complete custom per-zone selection.
+Mode and live limits must be validated; the original snapshots are archived
+before register writes. The existing durable settings repair, legacy and
+checkpoint retirement and incident closure verify live values and retire
+only archived matching evidence. An interrupted retirement resumes the
+persisted approval and displays the original archived sources even if one
+journal is already empty. Ordinary startup retry releases the block only
+after reconciliation. Six real-storage TI cover three-source comparison
+and custom selection, accepting live values without register writes,
+invalid legacy candidate, changed evidence, partial retirement with restart,
+and a single invalid checkpoint payload. No power commands are issued.
+This path requires intact storage envelopes and raw checkpoint/settings
+fields, a readable incident journal and confirmed controller/power. Invalid
+or missing wrapper fields, damage combined with a surviving nonempty
+obligation, stale approvals after new evidence, unsupported live mode and
+native repair UI remain separate work. Runtime must serialize all mutations.

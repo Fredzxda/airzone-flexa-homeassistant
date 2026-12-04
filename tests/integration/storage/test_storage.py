@@ -14,6 +14,7 @@ from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
 from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
 from custom_components.airzone_flexa.missing_settings_repair import MissingSettingsRepair
+from custom_components.airzone_flexa.conflicting_settings_repair import ConflictingSettingsRepair
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
@@ -1040,3 +1041,137 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.to_thread(path.read_bytes), b'{"version":1,"data":')
         self.assertEqual(bus.words[259], 230)
         self.assertEqual(switch.calls, [])
+
+    async def conflict_fixture(self, *, invalid=False):
+        journals = await self.provision_inventory()
+        checkpoint = await self.seed_checkpoint("minimum")
+        legacy = [asdict(ZoneSettings(1, 180, 300, 240, 4))]
+        if invalid:
+            legacy[0]["target"] = 310
+        await journals.legacy.save(legacy)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "conflicting_settings")
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify_power)
+        return checkpoint, legacy, startup, bus, switch, repair
+
+    async def test_conflict_three_sources_choose_custom_settings(self):
+        checkpoint, legacy, startup, bus, switch, repair = await self.conflict_fixture()
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.checkpoint, self.settings)
+        self.assertEqual(preview.legacy, (ZoneSettings(1, 180, 300, 240, 4),))
+        self.assertEqual(preview.live, (ZoneSettings(1, 180, 300, 230, 6),))
+        self.assertIsNone(preview.approved)
+        self.assertEqual(preview.invalid_sources, ())
+        self.assertEqual(bus.words[259], 230)
+        chosen = (ZoneSettings(1, 180, 300, 245, 1),)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4, settings=chosen)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=chosen, confirmed=True), "normal")
+        self.assertEqual(bus.words[259], 245)
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertIsNone(await startup.legacy.load())
+        self.assertIsNone(await startup.incidents.current_incident())
+        evidence = await startup.incidents.snapshot()
+        self.assertEqual(evidence["checkpoint_evidence"][preview.incident_id], checkpoint.export())
+        self.assertEqual(evidence["legacy_evidence"][preview.incident_id], legacy)
+        self.assertEqual(evidence["repairs"][preview.incident_id]["settings"],
+                         [asdict(z) for z in chosen])
+
+    async def test_conflict_accept_live_without_modbus_write(self):
+        _, _, startup, bus, switch, repair = await self.conflict_fixture()
+        preview = await repair.preview(mode=4)
+        async def no_write(*args):
+            raise AssertionError("Unchanged live settings must not write")
+        bus.write = no_write
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.live, confirmed=True), "normal")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_conflict_invalid_legacy_is_not_selectable_but_archived(self):
+        _, legacy, startup, bus, switch, repair = await self.conflict_fixture(invalid=True)
+        preview = await repair.preview(mode=4)
+        self.assertIsNone(preview.legacy)
+        self.assertEqual(preview.invalid_sources, ("legacy",))
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=preview.checkpoint, confirmed=True), "normal")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual((await startup.incidents.snapshot())["legacy_evidence"][
+                         preview.incident_id], legacy)
+        self.assertEqual(switch.calls, [])
+
+    async def test_conflict_stale_sources_prevent_register_writes(self):
+        checkpoint, _, startup, bus, switch, repair = await self.conflict_fixture()
+        preview = await repair.preview(mode=4)
+        changed = [asdict(ZoneSettings(1, 180, 300, 250, 4))]
+        await startup.legacy.save(changed)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4,
+                               settings=preview.checkpoint, confirmed=True)
+        self.assertEqual(await startup.legacy.load(), changed)
+        self.assertEqual(await startup.checkpoints.load(), checkpoint)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_conflict_resume_after_first_journal_retired(self):
+        checkpoint, legacy, startup, bus, switch, repair = await self.conflict_fixture()
+        preview = await repair.preview(mode=4)
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_checkpoint(path, *args, **kwargs):
+            if str(path).endswith(".checkpoint"):
+                raise WriteError("Cannot retire checkpoint")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.incident_id, mode=4,
+                                   settings=preview.checkpoint, confirmed=True)
+        self.assertIsNone(await startup.legacy.load())
+        self.assertEqual(await startup.checkpoints.load(), checkpoint)
+        self.assertTrue(startup.manager.suspended)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify_power)
+        resumed = await repair.preview(mode=4)
+        self.assertEqual(resumed.incident_id, preview.incident_id)
+        self.assertEqual(resumed.approved, self.settings)
+        self.assertEqual(resumed.legacy, (ZoneSettings(1, 180, 300, 240, 4),))
+        self.assertEqual(await repair.apply(resumed.incident_id, mode=4,
+                                           confirmed=True), "normal")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual((await startup.incidents.snapshot())["legacy_evidence"][
+                         preview.incident_id], legacy)
+
+    async def test_invalid_checkpoint_payload_can_be_explicitly_retired(self):
+        journals = await self.provision_inventory()
+        checkpoint = await self.seed_checkpoint("minimum")
+        raw = checkpoint.export()
+        raw["settings"][0]["target"] = 310
+        await journals.checkpoints.store.async_save({"checkpoint": raw})
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(ValueError):
+            await startup.run()
+        async def verify_power():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify_power)
+        preview = await repair.preview(mode=4)
+        self.assertEqual(preview.invalid_sources, ("checkpoint",))
+        self.assertIsNone(preview.checkpoint)
+        self.assertIsNone(preview.legacy)
+        self.assertEqual(await repair.apply(preview.incident_id, mode=4,
+                         settings=self.settings, confirmed=True), "normal")
+        self.assertEqual((await startup.incidents.snapshot())["checkpoint_evidence"][
+                         preview.incident_id], raw)
+        self.assertEqual(switch.calls, [])
+        self.assertFalse(startup.manager.suspended)
