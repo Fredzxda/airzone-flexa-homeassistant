@@ -15,6 +15,7 @@ from custom_components.airzone_flexa.verified_store import StorageError, Verifie
 from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
 from custom_components.airzone_flexa.missing_settings_repair import MissingSettingsRepair
 from custom_components.airzone_flexa.conflicting_settings_repair import ConflictingSettingsRepair
+from custom_components.airzone_flexa.power_journal_repair import PowerJournalRepair
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
@@ -1175,3 +1176,158 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                          preview.incident_id], raw)
         self.assertEqual(switch.calls, [])
         self.assertFalse(startup.manager.suspended)
+
+    def power_repair_for(self, startup):
+        async def verify_controller(owner):
+            return owner is startup.manager.repair_owner
+        return PowerJournalRepair(startup, (1,), verify_controller)
+
+    async def lost_power_fixture(self, *, raw=None, pending=True):
+        journals = await self.provision_inventory()
+        if pending:
+            await journals.power.mark_pending(True)
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.power"
+        if raw is None:
+            await asyncio.to_thread(path.unlink)
+        else:
+            await asyncio.to_thread(path.write_bytes, raw)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        return path, startup, bus, switch, self.power_repair_for(startup)
+
+    async def test_missing_power_rebuild_requires_manual_confirmation_and_stays_degraded(self):
+        path, startup, bus, switch, repair = await self.lost_power_fixture()
+        preview = await repair.preview()
+        self.assertEqual(preview.damage, "missing")
+        self.assertEqual(preview.switch_id, self.switch_id)
+        self.assertFalse(path.exists())
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, approved_switch=self.switch_id)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, confirmed=True, approved_switch="switch.other")
+        self.assertFalse(path.exists())
+        self.assertEqual(await repair.apply(preview.incident_id, confirmed=True,
+                         approved_switch=self.switch_id), "power_repaired")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": False, "switch_id": self.switch_id, "incoherent": True})
+        self.assertEqual(await startup.retry(), "degraded")
+        self.assertFalse(startup.manager.suspended)
+        self.assertTrue(startup.power.switch_health.persisted_incoherence)
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_corrupt_power_archives_bytes_and_preserves_settings(self):
+        raw = b'\xff{"pending":'
+        path, startup, bus, switch, repair = await self.lost_power_fixture(raw=raw)
+        # Another settings obligation must survive electrical repair.
+        saved = await self.seed_checkpoint("minimum")
+        legacy = [asdict(zone) for zone in self.settings]
+        await startup.legacy.save(legacy)
+        preview = await repair.preview()
+        self.assertEqual(preview.damage, "corrupt")
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+        self.assertEqual(await repair.apply(preview.incident_id, confirmed=True,
+                         approved_switch=self.switch_id), "power_repaired")
+        self.assertEqual(await startup.checkpoints.load(), saved)
+        self.assertEqual(await startup.legacy.load(), legacy)
+        evidence = (await startup.incidents.snapshot())["archives"][0]["evidence"]
+        self.assertEqual(base64.b64decode(evidence["damage"]["bytes"]), raw)
+        self.assertEqual(await startup.retry(), "conflicting_settings")
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_power_repair_refuses_off_missing_zone_and_unconfirmed_identity(self):
+        path, startup, bus, switch, repair = await self.lost_power_fixture()
+        preview = await repair.preview()
+        switch.enabled = False
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, confirmed=True, approved_switch=self.switch_id)
+        switch.enabled = True
+        bus.words[9] = 0
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, confirmed=True, approved_switch=self.switch_id)
+        bus.words[9] = 1
+        async def unconfirmed(owner):
+            return False
+        repair.verify_controller = unconfirmed
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, confirmed=True, approved_switch=self.switch_id)
+        self.assertFalse(path.exists())
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_power_repair_changed_evidence_is_not_replaced(self):
+        path, startup, bus, switch, repair = await self.lost_power_fixture(raw=b'{"old":')
+        preview = await repair.preview()
+        changed = b'{"new":'
+        await asyncio.to_thread(path.write_bytes, changed)
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, confirmed=True, approved_switch=self.switch_id)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), changed)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_power_repair_resume_after_marker_rebuilt_before_incident_clear(self):
+        path, startup, bus, switch, repair = await self.lost_power_fixture()
+        preview = await repair.preview()
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_clear(path, *args, **kwargs):
+            if str(path).endswith(".incidents") and startup.journal.store.path.exists():
+                raise WriteError("Cannot clear power repair incident")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_clear):
+            with self.assertRaises(StorageError):
+                await repair.apply(preview.incident_id, confirmed=True,
+                                   approved_switch=self.switch_id)
+        self.assertTrue(path.exists())
+        self.assertTrue(startup.manager.suspended)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        repair = self.power_repair_for(startup)
+        resumed = await repair.preview()
+        self.assertEqual(resumed.incident_id, preview.incident_id)
+        self.assertTrue(resumed.archived)
+        self.assertEqual(await repair.apply(resumed.incident_id, confirmed=True,
+                         approved_switch=self.switch_id), "power_repaired")
+        self.assertEqual(await startup.retry(), "degraded")
+        self.assertEqual(switch.calls, [])
+
+    async def test_power_repair_does_not_replace_other_active_incident(self):
+        path, startup, bus, switch, repair = await self.lost_power_fixture()
+        incident = await startup.incidents.open("invalid_settings", {"original": 1})
+        with self.assertRaises(RepairError):
+            await repair.preview()
+        self.assertEqual(await startup.incidents.current_incident(), incident)
+        self.assertFalse(path.exists())
+        self.assertEqual(switch.calls, [])
+
+    async def test_power_repair_without_configured_switch(self):
+        self.switch_id = None
+        inventory = self.inventory(self.hass)
+        await inventory.provision_new(switch_id=None, confirmed_new=True)
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.power"
+        await asyncio.to_thread(path.unlink)
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        manager = CommandManager(bus)
+        startup = DurableStartup(manager, None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        with self.assertRaises(StorageError):
+            await startup.run()
+        repair = self.power_repair_for(startup)
+        preview = await repair.preview()
+        self.assertEqual(preview.switch_state, "manual")
+        self.assertEqual(await repair.apply(preview.incident_id, confirmed=True),
+                         "power_repaired")
+        self.assertEqual(await startup.retry(), "normal")
+        self.assertEqual(await journals.power.raw_marker(),
+                         {"pending": False, "switch_id": None})
+        self.assertFalse(manager.suspended)

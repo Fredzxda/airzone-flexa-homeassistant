@@ -221,3 +221,28 @@ fields, a readable incident journal and confirmed controller/power. Invalid
 or missing wrapper fields, damage combined with a surviving nonempty
 obligation, stale approvals after new evidence, unsupported live mode and
 native repair UI remain separate work. Runtime must serialize all mutations.
+
+## Lost electrical journal repair
+
+PowerJournalRepair uses the exclusive startup repair session and a distinct
+invalid_power incident. Missing or syntactically malformed electrical journals
+are never treated as clear. Preview records the exact original bytes (or
+absence) and configured switch identity. Explicit confirmation means the user
+has restored power independently. No ON/OFF commands are issued by this path.
+Require a configured switch to report ON (or manual confirmation without a
+switch), trusted controller identity confirmation, all configured zone presence,
+and a recognized live mode including stop. Archive evidence before replacing
+the journal, verify it again and verify electrical state after reconstruction.
+For configured switches reconstruct a durable incoherence marker, preventing
+further cuts until normal switch reconciliation succeeds. Without a configured
+switch reconstruct a clear marker only after manual verification. Return
+power_repaired with startup suspension retained; the caller must explicitly
+retry ordinary startup to route any surviving settings obligations. An already
+rebuilt marker with a matching archived active incident is resumable after
+interruption. Seven real-storage TI cover missing/corrupt, manual confirmation,
+wrong switch, incomplete power evidence, stale bytes, interruption after
+reconstruction, preservation of conflicting settings, another active incident,
+and a no-switch installation. The existing active incident is never displaced;
+combined incident/power loss, unsupported envelopes or semantically invalid
+power payloads, and incomplete inventory require separate repair paths.
+Runtime must implement the trusted identity callback and UI routing.

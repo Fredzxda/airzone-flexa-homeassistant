@@ -31,7 +31,7 @@ class IncidentStore:
             raise ValueError("Invalid archives")
         for record in [*data["archives"], *([] if data["active"] is None else [data["active"]])]:
             if (not isinstance(record["incident_id"], str) or not record["incident_id"]
-                    or record["reason"] not in ("switch_changed", "invalid_settings")
+                    or record["reason"] not in ("switch_changed", "invalid_settings", "invalid_power")
                     or not isinstance(record["evidence"], dict)):
                 raise ValueError("Invalid incident record")
         repairs = data.setdefault("repairs", {})
@@ -52,7 +52,7 @@ class IncidentStore:
             return None if record is None else Intervention(record["reason"], record["incident_id"])
 
     async def open(self, reason, evidence):
-        if reason not in ("switch_changed", "invalid_settings") or not isinstance(evidence, dict):
+        if reason not in ("switch_changed", "invalid_settings", "invalid_power") or not isinstance(evidence, dict):
             raise ValueError("Invalid incident")
         evidence = clone(evidence)
         async with self.lock:
