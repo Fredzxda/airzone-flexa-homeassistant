@@ -54,13 +54,18 @@ class PowerStore:
                 await self.inventory.validate()
             await self.store.async_save({"pending": pending, "switch_id": self.switch_id})
 
-    async def retire_mismatch(self, *, expected, verified=False):
-        if verified is not True or expected is None or expected.get("pending") is not True:
-            raise ValueError("Verified pending marker required")
+    async def retire_mismatch(self, *, expected, verified=False, requalify=False):
+        if (verified is not True or expected is None
+                or not (expected.get("pending") is True
+                        or (requalify is True and expected.get("incoherent") is True))):
+            raise ValueError("Verified mismatched marker required")
         async with self.lock:
             if await self._load() != expected or expected["switch_id"] == self.switch_id:
                 raise RuntimeError("Power obligation changed")
-            await self.store.async_save({"pending": False, "switch_id": self.switch_id})
+            replacement = {"pending": False, "switch_id": self.switch_id}
+            if requalify is True and self.switch_id is not None:
+                replacement["incoherent"] = True
+            await self.store.async_save(replacement)
 
     async def mark_incoherent(self, *, expected, verified=False):
         if verified is not True:

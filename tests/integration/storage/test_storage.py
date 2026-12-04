@@ -2041,6 +2041,12 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         flow = await self.make_native_flow(bridge)
         form = await flow.async_step_init()
         self.assertEqual(form["step_id"], "check")
+        self.assertEqual(form["description_placeholders"]["state"], "unknown")
+        async def physical_state():
+            return "on" if switch.enabled else "off"
+        switch.state = physical_state
+        form = await flow.async_step_check({})
+        self.assertEqual(form["step_id"], "check")
         self.assertEqual(form["description_placeholders"]["state"], "off")
         self.assertEqual(form["description_placeholders"]["present"], "?")
         self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["step_id"], "check")
@@ -2128,4 +2134,159 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         bridge = self.native_power_bridge(startup)
         self.assertEqual(await bridge._route("incident"), "power_journal_damage")
         self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def native_switch_fixture(self, *, checkpoint=False, incoherent=False):
+        journals = await self.provision_inventory()
+        if checkpoint:
+            await self.seed_checkpoint("minimum")
+        if incoherent:
+            await journals.power.mark_incoherent(expected=await journals.power.raw_marker(),
+                                                  verified=True)
+        else:
+            await journals.power.mark_pending(True)
+        old_id = self.switch_id
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        switch.enabled = False
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        return old_id, startup, bus, switch, bridge
+
+    async def test_native_switch_explicit_on_preserves_checkpoint_and_requalifies(self):
+        old_id, startup, bus, switch, bridge = await self.native_switch_fixture(checkpoint=True)
+        before = await startup.checkpoints.raw_checkpoint()
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["old"], old_id)
+        self.assertEqual(form["description_placeholders"]["new"], self.switch_id)
+        self.assertEqual(switch.calls, [])
+        denied = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": False})
+        self.assertEqual(denied["errors"]["confirmed"], "confirmation_required")
+        self.assertEqual(switch.calls, [])
+        result = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(switch.calls, [True])
+        self.assertEqual(await startup.checkpoints.raw_checkpoint(), before)
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": False, "switch_id": self.switch_id, "incoherent": True})
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 230)
+        active = (await startup.incidents.snapshot())["active"]
+        self.assertEqual(active["evidence"]["kind"], "conflicting_settings")
+        self.assertEqual(active["evidence"]["checkpoint"], before)
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_native_switch_manual_restoration_never_commands_switch(self):
+        _, startup, bus, switch, bridge = await self.native_switch_fixture()
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        result = await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(bridge.status, "switch_repaired")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        next_flow = await self.make_native_flow(bridge)
+        await next_flow.async_step_init()
+        self.assertEqual((await next_flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "degraded")
+        self.assertFalse(startup.manager.suspended)
+        self.assertFalse(startup.power.switch_health.can_restart(30))
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_native_switch_incoherent_marker_never_authorizes_on(self):
+        _, startup, bus, switch, bridge = await self.native_switch_fixture(incoherent=True)
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["pending"], "0")
+        denied = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+        self.assertEqual(denied["errors"]["action"], "invalid_action")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        await bridge.close()
+
+    async def test_native_switch_stale_identity_or_settings_refuses_on(self):
+        for fault in ("identity", "settings"):
+            with self.subTest(fault=fault):
+                self.entry_id = "native_switch_" + fault
+                self.switch_id = "switch.flexa"
+                old_id, startup, bus, switch, bridge = await self.native_switch_fixture()
+                flow = await self.make_native_flow(bridge)
+                await flow.async_step_init()
+                if fault == "identity":
+                    switch.entity_id = "switch.other"
+                else:
+                    await startup.legacy.save([asdict(zone) for zone in self.settings])
+                result = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+                self.assertEqual(result["type"], "abort")
+                self.assertEqual(switch.calls, [])
+                self.assertEqual(await startup.journal.raw_marker(),
+                                 {"pending": True, "switch_id": old_id})
+                self.assertTrue(startup.manager.suspended)
+                await bridge.close()
+
+    async def test_native_switch_resume_after_retirement_never_repeats_on(self):
+        _, startup, bus, switch, bridge = await self.native_switch_fixture()
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        def fail_transition(path, *args, **kwargs):
+            if str(path).endswith(".incidents") and switch.calls:
+                raise WriteError("Cannot finish switch repair")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_transition):
+            self.assertEqual((await flow.async_step_confirm(
+                {"action": "use_new_switch", "confirmed": True}))["type"], "abort")
+        self.assertEqual(switch.calls, [True])
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "incident")
+        bridge = self.native_power_bridge(startup)
+        self.assertEqual(await bridge._route("incident"), "switch_intervention")
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        denied = await flow.async_step_confirm({"action": "use_new_switch", "confirmed": True})
+        self.assertEqual(denied["errors"]["action"], "invalid_action")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_native_switch_removed_manual_path_without_switch(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        self.switch_id = None
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = Bus()
+        startup = DurableStartup(CommandManager(bus), None, journals.power, None,
+                                 journals.checkpoints, journals.legacy,
+                                 journals.incidents, inventory=inventory)
+        self.assertEqual(await startup.run(), "switch_intervention")
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("switch_intervention")
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["description_placeholders"]["new"], "—")
+        self.assertEqual((await flow.async_step_confirm(
+            {"action": "power_restored_manually", "confirmed": True}))["type"], "create_entry")
+        self.assertEqual(await journals.power.raw_marker(), {"pending": False, "switch_id": None})
+        self.assertTrue(startup.manager.suspended)
         await bridge.close()

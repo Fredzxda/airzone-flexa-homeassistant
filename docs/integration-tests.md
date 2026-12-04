@@ -386,3 +386,27 @@ is supported here without changing mode. Six real-storage TI cover
 preservation, blocked diagnostics/refresh, stale evidence, missing peers,
 no switch in stop mode and verifier gating/routing. Runtime and actual
 frontend remain to be integrated; no changes to normal burst reads.
+
+## Native switch identity repair
+
+The native switch-change assistant binds the previous electrical marker,
+configured replacement identity, current reported switch state and surviving
+settings snapshots to a server-side preview. It offers manual restoration
+(no electrical commands), or one explicit ON authorization only for a known
+pending ON, a correctly bound adapter and an unretired marker. Incoherent
+but nonpending evidence and removed switches only permit manual verification.
+The shared SwitchRepair engine archives original evidence before ON; the
+native wrapper verifies trusted controller identity, all configured zones
+and a supported mode before retirement. The new marker is incoherent when
+a switch is configured, so new cuts remain inhibited pending fresh
+supervision. After a partial retirement, ON is not reauthorized. Surviving
+settings snapshots are not modified; the switch incident is atomically
+replaced by a fresh settings review or the preexisting history review is
+retained. A prior-switch checkpoint is not automatically replayed or
+silently rebound. Native startup checks the active incident before decoding
+the checkpoint, preserving this hold across restart. Six real-storage TI
+cover explicit ON, manual, incoherence, stale evidence, interrupted closure
+and no switch. The preceding diagnostic fixture now exercises both unknown
+and off explicitly. Corrupt peer journals, existing unrelated incidents,
+old unsupported switch incident formats and the runtime/actual frontend
+remain separate work. Normal burst reads are unchanged.

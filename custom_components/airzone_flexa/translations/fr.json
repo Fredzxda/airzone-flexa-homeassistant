@@ -202,7 +202,29 @@
     },
     "switch_intervention": {
       "title": "Identité du switch à vérifier",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Confirmer le changement de switch",
+            "description": "Ancien switch : {old}. Switch actuellement configuré : {new} ({state}).\n\nObligation ON non résolue : {pending}. Réinitialisation : {checkpoint}. Restauration : {legacy} (1 = oui, 0 = non).\n\nChoisissez power_restored_manually si vous avez rétabli physiquement l'alimentation de la Flexa. Aucun ordre électrique ne sera envoyé. Si use_new_switch est disponible, vous pouvez autoriser uniquement la commande ON sur le nouveau switch indiqué, après avoir vérifié qu'il alimente bien la Flexa. Aucune commande OFF. Les paramètres sauvegardés restent à vérifier séparément.",
+            "data": {
+              "action": "Action autorisée",
+              "confirmed": "Je confirme l'identité et l'action choisie"
+            },
+            "data_description": {
+              "action": "power_restored_manually = réalimentation manuelle ; use_new_switch = commande ON du nouveau switch."
+            }
+          }
+        },
+        "error": {
+          "invalid_action": "Action non autorisée.",
+          "confirmation_required": "Confirmation explicite nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "Les preuves ont changé ou la vérification a échoué. Ouvrez à nouveau l'alerte."
+        }
+      }
     },
     "incident": {
       "title": "Un incident actif nécessite une résolution",
@@ -356,6 +378,27 @@
     "power_review_unavailable": {
       "title": "Journal électrique à vérifier",
       "description": "La reconstruction reste bloquée : la vérification de l'identité du contrôleur n'est pas disponible pour l'assistant."
+    },
+    "switch_repaired": {
+      "title": "Switch vérifié : reprendre la récupération",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Switch vérifié : reprendre la récupération",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
     }
   }
 }

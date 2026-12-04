@@ -93,6 +93,13 @@ class DurableStartup:
                         if await self.incidents.current_incident() is not None:
                             return "incident"
                         return "incident_history_review"
+                # Explicit incident ownership takes precedence over parsing a
+                # checkpoint that may still refer to the former switch. No
+                # automatic register replay is allowed until it is resolved.
+                if self.inventory is not None:
+                    active = await self.incidents.current_incident()
+                    if active is not None:
+                        return "incident"
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
                 incident = await self.incidents.current_incident()

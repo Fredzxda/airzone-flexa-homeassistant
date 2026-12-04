@@ -210,6 +210,33 @@ class IncidentStore:
                 raise ValueError("Invalid archived power evidence")
             return clone(marker)
 
+    async def finish_switch_repair(self, incident, *, checkpoint, legacy, verified=False):
+        """Atomically hand remaining snapshots to a new explicit review."""
+        if verified is not True or incident.reason != "switch_changed":
+            raise ValueError("Verified switch repair required")
+        async with self.lock:
+            data = await self._load()
+            record = self._require(data, incident)
+            if (record not in data["archives"]
+                    or data.get("power_evidence", {}).get(incident.incident_id)
+                    != record["evidence"].get("power_marker")
+                    or record["evidence"].get("power_marker") is None):
+                raise ValueError("Archived electrical evidence required")
+            if data.get("history_loss_review") is not None:
+                data["active"] = None
+                result = "incident_history_review"
+            elif checkpoint is not None or legacy is not None:
+                data["active"] = dict(reason="invalid_settings",
+                    incident_id=uuid.uuid4().hex,
+                    evidence=clone({"kind": "conflicting_settings",
+                                    "checkpoint": checkpoint, "legacy": legacy}))
+                result = "incident"
+            else:
+                data["active"] = None
+                result = "switch_repaired"
+            await self.storage.async_save(data)
+            return result
+
     async def clear(self, incident, *, verified=False):
         if verified is not True:
             raise ValueError("Verified resolution required")

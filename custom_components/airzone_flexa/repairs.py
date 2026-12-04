@@ -19,15 +19,17 @@ from .missing_settings_repair import MissingSettingsRepair
 from .settings_repair_flow import SettingsRepairFlow
 from .power_journal_repair import PowerJournalRepair
 from .power_repair_flow import PowerRepairFlow
+from .switch_change_repair import SwitchChangeRepair
+from .switch_change_flow import SwitchChangeFlow
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "airzone_flexa"
 DATA_REPAIRS = "airzone_flexa_repair_bridges"
 RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
-         "settings_recovery_required", "inventory_repaired", "power_repaired"}
+         "settings_recovery_required", "inventory_repaired", "power_repaired", "switch_repaired"}
 STORAGE = {"inventory_damage", "incident_journal_damage"}
 SETTINGS = {"conflicting_settings", "settings_damage"}
-POWER = {"power_journal_damage"}
+POWER = {"power_journal_damage", "switch_intervention"}
 ACTIONS = RETRY | STORAGE | SETTINGS | POWER | {"incident_history_review"}
 KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
     "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
@@ -123,9 +125,16 @@ class RepairsBridge:
         return PowerJournalRepair(self.startup, self.startup.checkpoints.identity["zones"],
                                   self.verify_power_controller)
 
+    def _switch_engine(self):
+        return SwitchChangeRepair(self.startup, self.startup.checkpoints.identity["zones"],
+                                  self.verify_power_controller)
+
     async def _route(self, result):
         if result == "incident":
             active = (await self.startup.incidents.snapshot())["active"]
+            if (active is not None and active["reason"] == "switch_changed"
+                    and self.verify_power_controller is not None):
+                return "switch_intervention"
             if active is not None and active["reason"] == "invalid_power" and self.verify_power_controller is not None:
                 return "power_journal_damage"
             if (active is not None and active["reason"] == "invalid_settings"
@@ -142,11 +151,13 @@ class RepairsBridge:
                 return await self._storage_engine(status).preview()
             if status in SETTINGS:
                 return await self._settings_engine(status).preview()
+            if status == "switch_intervention":
+                return await self._switch_engine().preview()
             if status in POWER:
                 return await self._power_engine().preview(inspect_live=True)
             return None
 
-    async def apply(self, issue_id, status, *, confirmed, preview=None, settings=None):
+    async def apply(self, issue_id, status, *, confirmed, preview=None, settings=None, action=None):
         if confirmed is not True:
             raise RepairError("Explicit confirmation required")
         async with self.lock:
@@ -163,6 +174,10 @@ class RepairsBridge:
                 result = await self._settings_engine(status).apply(
                     preview.incident_id, mode=preview.mode, settings=settings,
                     confirmed=True, expected_preview=preview)
+            elif status == "switch_intervention":
+                if preview is None:
+                    raise RepairError("Missing switch identity preview")
+                result = await self._switch_engine().apply(preview, action=action, confirmed=True)
             elif status in POWER:
                 if preview is None:
                     raise RepairError("Missing electrical preview")
@@ -264,6 +279,8 @@ async def async_create_fix_flow(hass, issue_id, data):
         return UnavailableRepairFlow()
     if status in SETTINGS:
         return SettingsRepairFlow(bridge, issue_id, status)
+    if status == "switch_intervention":
+        return SwitchChangeFlow(bridge, issue_id, status)
     if status in POWER:
         return PowerRepairFlow(bridge, issue_id, status)
     return RecoveryRepairFlow(bridge, issue_id, status)

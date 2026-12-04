@@ -202,7 +202,29 @@
     },
     "switch_intervention": {
       "title": "Switch identity requires verification",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Confirm changed switch",
+            "description": "Previous switch: {old}. Currently configured switch: {new} ({state}).\n\nUnresolved ON obligation: {pending}. Checkpoint: {checkpoint}. Restoration: {legacy} (1 = yes, 0 = no).\n\nChoose power_restored_manually if you physically restored Flexa power; no electrical command will be sent. If use_new_switch is available, authorize only ON to the listed new switch after verifying it powers the Flexa. No OFF command. Saved settings remain for separate review.",
+            "data": {
+              "action": "Authorized action",
+              "confirmed": "I confirm the identity and selected action"
+            },
+            "data_description": {
+              "action": "power_restored_manually = manual power restoration; use_new_switch = ON to new switch."
+            }
+          }
+        },
+        "error": {
+          "invalid_action": "Action not authorized.",
+          "confirmation_required": "Explicit confirmation required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Evidence changed or verification failed. Reopen the issue."
+        }
+      }
     },
     "incident": {
       "title": "An active incident requires resolution",
@@ -356,6 +378,27 @@
     "power_review_unavailable": {
       "title": "Power journal requires review",
       "description": "Reconstruction remains blocked: controller identity verification is unavailable to the assistant."
+    },
+    "switch_repaired": {
+      "title": "Switch verified: resume recovery",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Switch verified: resume recovery",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
     }
   }
 }
