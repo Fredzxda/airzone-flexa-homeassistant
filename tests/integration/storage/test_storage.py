@@ -4697,3 +4697,122 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.words[259], 231)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def test_global_retirement_revision_after_partial_retirement_preserves_receipt(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=True)
+        def fail_checkpoint(path, *args, **kwargs):
+            if str(path).endswith(".checkpoint"):
+                raise WriteError("Interrupted retirement")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await retirement.retire(await retirement.preview(), confirmed=True)
+        before = await retirement.record.load()
+        peers = await startup.incidents.snapshot()
+        self.assertIsNone(peers["active"])
+        old = await retirement.preview()
+        bus.words[0] = 1
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalRetirementRecheck(startup, verify)
+        preview = await engine.revision_preview()
+        self.assertEqual(preview.old_mode, 4)
+        self.assertEqual(preview.mode, 1)
+        chosen = (ZoneSettings(1, 180, 300, 240, 1),)
+        with self.assertRaises(RepairError):
+            await engine.revise(preview, source="custom", settings=chosen)
+        await engine.revise(preview, source="custom", settings=chosen, confirmed=True)
+        revised = await engine.record.load()
+        self.assertEqual(revised["phase"], "retirement_rechecking")
+        self.assertEqual(revised["retirement_approval"], before["settings_approval"])
+        self.assertEqual(revised["settings_history"][0]["approval"], before["settings_approval"])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        await engine.recheck(await engine.preview(), confirmed=True)
+        self.assertEqual(bus.words[259], 240)
+        self.assertEqual(bus.words[0], 1)
+        self.assertEqual((await engine.record.load())["phase"], "retiring")
+        with self.assertRaises(RepairError):
+            await retirement.retire(old, confirmed=True)
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["phase"], "obligations_reconciled")
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_retirement_revision_after_reconciled_and_restart(self):
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture()
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        before = await retirement.record.load()
+        peers = await startup.incidents.snapshot()
+        bus.words[258] = 290
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalRetirementRecheck(startup, verify)
+        chosen = (ZoneSettings(1, 180, 290, 225, 1),)
+        await engine.revise(await engine.revision_preview(), source="custom",
+                            settings=chosen, confirmed=True)
+        revised = await engine.record.load()
+        self.assertEqual(revised["retirement_resume_phase"], "obligations_reconciled")
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalRetirementRecheck(startup, verify)
+        self.assertEqual(await engine.record.load(), revised)
+        await engine.recheck(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["phase"], "obligations_reconciled")
+        self.assertEqual(result["retirement_approval"], before["settings_approval"])
+        self.assertEqual(result["settings_approval"]["settings"], [asdict(z) for z in chosen])
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        self.assertEqual(bus.words[259], 225)
+        self.assertEqual(bus.words[258], 290)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_retirement_revision_atomic_failure_and_repeated_changes(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture()
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        before = await retirement.record.load()
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalRetirementRecheck(startup, verify)
+        with self.assertRaises(RepairError):
+            await engine.revision_preview()
+        bus.words[0] = 1
+        preview = await engine.revision_preview()
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist late approval")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await engine.revise(preview, source="live", confirmed=True)
+        self.assertEqual(await engine.record.load(), before)
+        results = await asyncio.gather(
+            engine.revise(preview, source="live", confirmed=True),
+            engine.revise(preview, source="live", confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        first = await engine.record.load()
+        bus.words[0] = 4
+        await engine.revise(await engine.revision_preview(), source="live", confirmed=True)
+        second = await engine.record.load()
+        self.assertEqual(second["settings_revision"], 2)
+        self.assertEqual(second["retirement_approval"], before["settings_approval"])
+        self.assertEqual([item["approval"] for item in second["settings_history"]],
+                         [before["settings_approval"], first["settings_approval"]])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)

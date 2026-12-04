@@ -38,7 +38,9 @@ class GlobalObligationRetirement(GlobalSettingsRestoration):
         incidents = self.startup.incidents.validate_payload(baseline["incidents"])
         records = ([incidents["active"]] if incidents["active"] is not None
                    else []) + incidents.get("deferred", [])
-        approval = record["settings_approval"]
+        # Late settings revision must not alter historical resolution receipts
+        # or the deterministic targets of an already started retirement.
+        approval = record.get("retirement_approval", record["settings_approval"])
         resolved, retained = [], []
         for incident in records:
             original = incident["evidence"]

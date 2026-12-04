@@ -71,7 +71,8 @@ class GlobalRecoveryRecord:
 
     def _validate_snapshot(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
-        if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision", "retirement_resume_phase"} not in (
+        if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision", "retirement_resume_phase",
+                "retirement_approval"} not in (
                 fields, fields | {"power_confirmation"},
                 fields | {"power_confirmation", "settings_approval"}):
             raise ValueError("Invalid global recovery record")
@@ -169,12 +170,22 @@ class GlobalRecoveryRecord:
             if (not isinstance(item, dict) or set(item) != {"revision", "phase", "approval"}
                     or type(item["revision"]) is not int
                     or not 0 <= item["revision"] < revision
-                    or item["phase"] not in ("settings_approved", "settings_restoring", "settings_verified")):
+                    or item["phase"] not in ("settings_approved", "settings_restoring", "settings_verified",
+                                              "retiring", "obligations_reconciled", "retirement_rechecking")):
                 raise ValueError("Invalid previous global approval")
             self._validate_approval(item["approval"], scope)
         revisions = [item["revision"] for item in history]
         if revisions != sorted(set(revisions)):
             raise ValueError("Invalid global approval history order")
+        late_history = [item for item in history if item["phase"] in (
+            "retiring", "obligations_reconciled", "retirement_rechecking")]
+        if ("retirement_approval" in data) != bool(late_history):
+            raise ValueError("Missing or unexpected frozen retirement approval")
+        if late_history:
+            if (data["phase"] not in ("retiring", "obligations_reconciled", "retirement_rechecking")
+                    or data["retirement_approval"] != late_history[0]["approval"]):
+                raise ValueError("Invalid frozen retirement approval")
+            self._validate_approval(data["retirement_approval"], scope)
         return data
 
     def _validate_approval(self, approval, scope):
@@ -284,6 +295,26 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Retirement recheck intent unverified")
+        return updated
+
+    async def revise_retirement_approval(self, expected, approval):
+        """Freeze prior receipt authority and persist a new settings approval."""
+        if (expected["phase"] not in ("retiring", "obligations_reconciled", "retirement_rechecking")
+                or await self.load() != expected):
+            raise RepairError("Retirement approval revision changed")
+        revision = expected.get("settings_revision", 0)
+        history = list(expected.get("settings_history", []))
+        history.append({"revision": revision, "phase": expected["phase"],
+                        "approval": expected["settings_approval"]})
+        updated = {**expected, "phase": "retirement_rechecking",
+                   "retirement_resume_phase": expected.get("retirement_resume_phase", expected["phase"]),
+                   "retirement_approval": expected.get("retirement_approval", expected["settings_approval"]),
+                   "settings_approval": approval, "settings_revision": revision + 1,
+                   "settings_history": history}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Retirement approval revision unverified")
         return updated
 
     async def finish_retirement_recheck(self, expected):
