@@ -63,6 +63,8 @@ class PowerController:
         raise PowerError("Power restoration not confirmed")
 
     def _require_new_cut_allowed(self):
+        if self.manager.suspension_reasons & {"startup", "intervention"}:
+            raise PowerError("New power cycle inhibited by unresolved intervention")
         # The production journal checks HA lifecycle synchronously. The
         # protocol also supports standalone test journals without HA.
         gate = getattr(self.journal, "require_new_cut_allowed", None)

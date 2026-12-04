@@ -104,3 +104,26 @@ the internal shielded commit task itself, or concurrent independent adapters.
 Runtime must own one adapter per key and drain outstanding commits before
 event-loop shutdown. A writer that never returns will keep the lock held;
 runtime shutdown escalation remains a separate design concern.
+
+## Cross-journal startup matrix
+
+The three matrix tests use real HA storage, with 48 independent combinations:
+electrical marker clear/pending/incoherent, checkpoint absent/prepared/
+power_started/minimum, legacy obligation absent/present, incident absent/present.
+A matching pending obligation gets ON reconciliation before reading settings,
+even if an incident or conflict will block further recovery. Once power is
+confirmed and the cleared marker independently re-read, incident takes
+priority over conflicting/legacy settings, then interrupted preparation,
+then register continuation. Incoherence is retained and inhibits a new cut.
+No automatic OFF occurs in any matrix case. Blocked cases preserve checkpoint,
+legacy and incident contents and reject ordinary commands. Three additional
+disk TI cover changed switch identity, corrupt checkpoint after ON recovery,
+and unconfirmed ON with conflicting journals. Three TU cover routing of
+mismatched pending identity, a successful ON without durable clear, and direct
+power inhibition during startup/intervention even without a switch guard.
+This is a representative matrix, not every possible storage state: manual
+power workflow, corrupted electrical journals, storage disappearance and
+concurrent cross-store mutations remain separate targets. Unconfirmed ON
+with a settings conflict reports the conflict while keeping the electrical
+obligation pending; the future repair UI must display both. Recovery does
+not infer that a saved power_started stage proves a physical power cycle.

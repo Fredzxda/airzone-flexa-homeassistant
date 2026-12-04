@@ -64,3 +64,15 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         self.manager.suspend(reason="health")
         await self.power.restart()
         self.assertEqual(self.manager.suspension_reasons, {"health"})
+
+    async def test_startup_and_intervention_block_new_power_even_without_guard(self):
+        for reason in ("startup", "intervention"):
+            with self.subTest(reason=reason):
+                self.manager.suspend(reason=reason)
+                with self.assertRaises(PowerError):
+                    self.power.reserve_restart()
+                with self.assertRaises(PowerError):
+                    await self.power.restart()
+                self.assertEqual(self.switch.calls, [])
+                self.assertFalse(self.journal.pending)
+                self.manager.resume(reason=reason)

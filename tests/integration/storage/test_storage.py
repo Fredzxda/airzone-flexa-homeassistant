@@ -510,3 +510,156 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(journal.lock.locked())
         self.assertFalse(journal.store.lock.locked())
         self.assertTrue(await self.power(self.new_hass()).pending())
+
+    def build_disk_startup(self, hass, *, switch_id=None, confirms=True):
+        journal = self.power(hass, switch_id)
+        checkpoints = self.checkpoints(hass, switch_id=journal.switch_id)
+        legacy = MaintenanceStore(hass, self.entry_id)
+        incidents = self.incidents(hass)
+        bus = Bus()
+        bus.words.update({256: 6, 259: 230})
+        manager = CommandManager(bus)
+        guard = SwitchHealth(configured=True)
+
+        class OnOnlySwitch:
+            def __init__(self):
+                self.calls = []
+                self.enabled = confirms
+            async def state(self):
+                return "on" if self.enabled else "unknown"
+            async def set_power(self, enabled):
+                self.calls.append(enabled)
+                if not enabled:
+                    raise AssertionError("Startup must not send OFF")
+                if not confirms:
+                    raise OSError("Unconfirmed ON")
+                self.enabled = True
+
+        switch = OnOnlySwitch()
+        async def sleep(seconds):
+            await asyncio.sleep(0)
+        power = PowerController(manager, switch, journal,
+                                switch_health=guard, clock=lambda: 30, sleep=sleep)
+        executor = MaintenanceExecutor(manager, legacy, sleep=sleep)
+        recovery = DurableRecovery(manager, power, executor, [1],
+                                   checkpoints, journal,
+                                   controller_id=self.controller_id,
+                                   switch_id=journal.switch_id, sleep=sleep)
+        startup = DurableStartup(manager, power, journal, recovery,
+                                 checkpoints, legacy, incidents)
+        return startup, bus, switch
+
+    async def check_startup_matrix(self, electrical):
+        # Each combination has independent files, with newly created HA and
+        # integration objects reading them. The expectation is an explicit
+        # priority table, not a call to the production routing code.
+        for stage in (None, "prepared", "power_started", "minimum"):
+            for legacy_pending in (False, True):
+                for incident_pending in (False, True):
+                    with self.subTest(electrical=electrical, stage=stage,
+                                      legacy=legacy_pending, incident=incident_pending):
+                        self.entry_id = (f"matrix_{electrical}_{stage}_"
+                                         f"{int(legacy_pending)}_{int(incident_pending)}")
+                        journal = self.power(self.hass)
+                        if electrical == "pending":
+                            await journal.mark_pending(True)
+                        elif electrical == "incoherent":
+                            await journal.mark_incoherent(expected=None, verified=True)
+                        else:
+                            await journal.mark_pending(False)
+                        saved = None if stage is None else await self.seed_checkpoint(stage)
+                        legacy = [asdict(zone) for zone in self.settings] if legacy_pending else None
+                        if legacy_pending:
+                            await MaintenanceStore(self.hass, self.entry_id).save(legacy)
+                        incident = None
+                        if incident_pending:
+                            incident = await self.incidents(self.hass).open(
+                                "invalid_settings", {"original": "preserve"})
+                        hass = self.new_hass()
+                        startup, bus, switch = self.build_disk_startup(hass)
+                        if incident_pending:
+                            expected = "incident"
+                        elif legacy_pending:
+                            expected = "legacy_recovery" if stage is None else "conflicting_settings"
+                        elif stage == "prepared":
+                            expected = "interrupted_preparation"
+                        else:
+                            expected = "degraded" if electrical == "incoherent" else "normal"
+                        self.assertEqual(await asyncio.wait_for(startup.run(), 10), expected)
+                        self.assertEqual(switch.calls, [True] if electrical == "pending" else [])
+                        blocked = expected not in ("normal", "degraded")
+                        self.assertEqual(startup.manager.suspended, blocked)
+                        self.assertIsNone(startup.manager.maintenance_owner)
+                        self.assertFalse(await startup.journal.pending())
+                        marker = await startup.journal.raw_marker()
+                        self.assertEqual(marker.get("incoherent", False),
+                                         electrical == "incoherent")
+                        self.assertEqual(await startup.legacy.load(), legacy)
+                        self.assertEqual(await startup.incidents.current_incident(), incident)
+                        if blocked:
+                            self.assertEqual(await startup.checkpoints.load(), saved)
+                            self.assertEqual(bus.words[259], 230)
+                            self.assertEqual(bus.words[256], 6)
+                            result = await startup.manager.execute(259, value=225, max_attempts=1)
+                            self.assertEqual(result.status, "suspended")
+                            from custom_components.airzone_flexa.power import PowerError
+                            with self.assertRaises(PowerError):
+                                await startup.power.restart()
+                        else:
+                            self.assertIsNone(await startup.checkpoints.load())
+                            if saved is not None:
+                                self.assertEqual(bus.words[259], 220)
+                                self.assertEqual(bus.words[256], 3)
+                            else:
+                                self.assertEqual(bus.words[259], 230)
+                        self.assertEqual(switch.calls, [True] if electrical == "pending" else [])
+
+    async def test_matrix_no_pending_electrical_obligation(self):
+        await self.check_startup_matrix("clear")
+
+    async def test_matrix_pending_electrical_obligation(self):
+        await self.check_startup_matrix("pending")
+
+    async def test_matrix_persisted_electrical_incoherence(self):
+        await self.check_startup_matrix("incoherent")
+
+    async def test_mismatched_switch_never_receives_on_or_off(self):
+        old = self.power(self.hass)
+        await old.mark_pending(True)
+        marker = await old.raw_marker()
+        startup, bus, switch = self.build_disk_startup(
+            self.new_hass(), switch_id="switch.replacement")
+        self.assertEqual(await startup.run(), "switch_intervention")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(await old.raw_marker(), marker)
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_pending_power_restored_before_corrupt_checkpoint(self):
+        await self.power(self.hass).mark_pending(True)
+        await self.seed_checkpoint("power_started")
+        path = self.directory / ".storage" / f"airzone_flexa.{self.entry_id}.checkpoint"
+        corrupt = b'{"version":1,"data":'
+        await asyncio.to_thread(path.write_bytes, corrupt)
+        startup, bus, switch = self.build_disk_startup(self.new_hass())
+        with self.assertRaises(StorageError):
+            await startup.run()
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), corrupt)
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_unconfirmed_on_with_conflicting_journals_preserves_all(self):
+        await self.power(self.hass).mark_pending(True)
+        saved = await self.seed_checkpoint("power_started")
+        legacy = [asdict(zone) for zone in self.settings]
+        await MaintenanceStore(self.hass, self.entry_id).save(legacy)
+        startup, bus, switch = self.build_disk_startup(self.new_hass(), confirms=False)
+        self.assertEqual(await startup.run(), "conflicting_settings")
+        self.assertEqual(switch.calls, [True] * 3)
+        self.assertTrue(await startup.journal.pending())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(await startup.checkpoints.load(), saved)
+        self.assertEqual(await startup.legacy.load(), legacy)
+        self.assertEqual(bus.words[259], 230)

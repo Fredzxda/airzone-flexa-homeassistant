@@ -35,10 +35,15 @@ class DurableStartup:
                     guard.invalidate(now)
                     guard.observe_switch(now, "unknown")
                 marker = await self.journal.raw_marker()
-                pending = await self.journal.pending()
                 incoherent = marker is not None and marker.get("incoherent") is True
+                # Check raw identity before pending(), which deliberately raises
+                # on a mismatched switch. Never send ON to an unapproved switch.
+                if (marker is not None and (marker["pending"] or incoherent)
+                        and marker["switch_id"] != self.journal.switch_id):
+                    return "switch_intervention"
+                pending = await self.journal.pending()
                 if incoherent:
-                    if guard is None or marker["switch_id"] != self.journal.switch_id:
+                    if guard is None:
                         return "switch_intervention"
                     guard.hold_incoherence(self.power.clock())
                 unconfirmed = False
@@ -53,6 +58,15 @@ class DurableStartup:
                         unconfirmed = True
                     except Exception:
                         return "power_recovery_required"
+                    if not unconfirmed:
+                        # An ON confirmation alone is not proof that the durable
+                        # obligation has been cleared.
+                        current_marker = await self.journal.raw_marker()
+                        if (current_marker is None or current_marker["pending"]
+                                or current_marker.get("incoherent", False)
+                                or current_marker["switch_id"] != self.journal.switch_id
+                                or await self.journal.pending()):
+                            return "power_recovery_required"
                 checkpoint = await self.checkpoints.load()
                 legacy = await self.legacy.load()
                 incident = await self.incidents.current_incident()

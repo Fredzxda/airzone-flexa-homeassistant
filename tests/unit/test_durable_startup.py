@@ -160,3 +160,21 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await startup.retry()
         self.journal.raw_marker.assert_not_awaited()
+
+    async def test_mismatched_pending_switch_requires_intervention(self):
+        startup = self.setup_case(pending=True)
+        self.marker["switch_id"] = "switch.old"
+        self.journal.pending.side_effect = RuntimeError("Wrong switch")
+        self.assertEqual(await startup.run(), "switch_intervention")
+        self.journal.pending.assert_not_awaited()
+        self.power.recover_interrupted.assert_not_awaited()
+        self.checkpoints.load.assert_not_awaited()
+        self.assertTrue(self.manager.suspended)
+
+    async def test_successful_on_without_cleared_marker_blocks_settings(self):
+        startup = self.setup_case("power_started", pending=True)
+        self.power.recover_interrupted.side_effect = None
+        self.assertEqual(await startup.run(), "power_recovery_required")
+        self.checkpoints.load.assert_not_awaited()
+        self.recovery.resume.assert_not_awaited()
+        self.assertTrue(self.manager.suspended)
