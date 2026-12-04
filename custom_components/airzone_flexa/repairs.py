@@ -1,0 +1,208 @@
+"""Native HA Repairs adapter; runtime registration is explicit.
+
+Repairs are views of durable obligations, not their source of truth.
+Only narrowly defined actions are exposed; raw journals never reach the UI.
+"""
+import asyncio
+import logging
+from uuid import uuid4
+
+import voluptuous as vol
+from homeassistant.components.repairs import RepairsFlow
+from homeassistant.helpers import issue_registry as ir
+
+from .incident_journal_repair import IncidentJournalRepair
+from .inventory_repair import InventoryRepair
+from .repair_settings import RepairError
+
+_LOGGER = logging.getLogger(__name__)
+DOMAIN = "airzone_flexa"
+DATA_REPAIRS = "airzone_flexa_repair_bridges"
+RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
+         "settings_recovery_required", "inventory_repaired", "power_repaired"}
+STORAGE = {"inventory_damage", "incident_journal_damage"}
+ACTIONS = RETRY | STORAGE | {"incident_history_review"}
+KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
+    "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
+    "intervention_required", "settings_damage", "power_journal_damage",
+    "waiting_retry", "recovering"}
+TERMINAL = {"normal", "degraded"}
+
+
+class RepairsBridge:
+    """One current issue per loaded entry; runtime serializes publication.
+
+    Issue IDs change when the action changes. An old dialog cannot resolve
+    a newly published issue, even if HA deletes the old ID after completion.
+    """
+
+    def __init__(self, hass, entry_id, startup, *, automatic=None):
+        self.hass = hass
+        self.entry_id = entry_id
+        self.startup = startup
+        self.automatic = automatic
+        self.status = None
+        self.issue_id = None
+        self.lock = asyncio.Lock()
+        self.closed = False
+        bridges = hass.data.setdefault(DATA_REPAIRS, {})
+        if entry_id in bridges:
+            raise ValueError("Repair bridge already registered")
+        bridges[entry_id] = self
+
+    def publish(self, status):
+        """Publish a trusted runtime result, not an arbitrary user selection."""
+        if self.closed:
+            raise RepairError("Repair bridge unloaded")
+        if status in TERMINAL and "startup" not in self.startup.manager.suspension_reasons:
+            self._remove()
+            self.status = status
+            return
+        if status not in KNOWN:
+            status = "intervention_required"
+        if status != self.status or self.issue_id is None:
+            self._remove()
+            self.issue_id = f"recovery_{self.entry_id}_{uuid4().hex}"
+        self.status = status
+        ir.async_create_issue(self.hass, DOMAIN, self.issue_id,
+            is_fixable=status in ACTIONS, is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=status,
+            data={"entry_id": self.entry_id, "status": status},
+            translation_placeholders={"entry_id": self.entry_id})
+
+    def _remove(self):
+        if self.issue_id is not None:
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            self.issue_id = None
+
+    def require_current(self, issue_id, status):
+        if (self.closed or self.hass.data.get(DATA_REPAIRS, {}).get(self.entry_id) is not self
+                or issue_id != self.issue_id or status != self.status
+                or status not in ACTIONS
+                or "startup" not in self.startup.manager.suspension_reasons):
+            raise RepairError("Stale or unavailable repair")
+        if self.automatic is not None and self.automatic.task is not None and not self.automatic.task.done():
+            raise RepairError("Automatic recovery still active")
+        if self.startup.manager.maintenance_owner is not None:
+            raise RepairError("Recovery already active")
+
+    def _storage_engine(self, status):
+        if status == "inventory_damage":
+            return InventoryRepair(self.startup)
+        if status in ("incident_journal_damage", "incident_history_review"):
+            return IncidentJournalRepair(self.startup)
+        raise RepairError("Unsupported storage repair")
+
+    async def preview(self, issue_id, status):
+        async with self.lock:
+            self.require_current(issue_id, status)
+            if status in STORAGE:
+                return await self._storage_engine(status).preview()
+            return None
+
+    async def apply(self, issue_id, status, *, confirmed, preview=None):
+        if confirmed is not True:
+            raise RepairError("Explicit confirmation required")
+        async with self.lock:
+            self.require_current(issue_id, status)
+            if status in RETRY:
+                result = await self.startup.retry()
+            elif status in STORAGE:
+                if preview is None:
+                    raise RepairError("Missing evidence preview")
+                result = await self._storage_engine(status).apply(preview.token, confirmed=True)
+            elif status == "incident_history_review":
+                await self._storage_engine(status).prepare_settings_review(confirmed=True)
+                result = "incident"
+            else:
+                raise RepairError("Unsupported repair")
+            # A successful intermediate operation is not a resolved recovery.
+            # Publish the next issue before the old flow completes.
+            self.publish(result)
+            return self.issue_id != issue_id
+
+    async def close(self):
+        async with self.lock:
+            self.closed = True
+            self._remove()
+            bridges = self.hass.data.get(DATA_REPAIRS, {})
+            if bridges.get(self.entry_id) is self:
+                del bridges[self.entry_id]
+
+
+class RecoveryRepairFlow(RepairsFlow):
+    def __init__(self, bridge, issue_id, status):
+        self.bridge = bridge
+        self.expected_issue_id = issue_id
+        self.status = status
+        self.preview_data = None
+        self.presented = False
+
+    def _form(self, *, errors=None):
+        preview = self.preview_data
+        placeholders = {}
+        if preview is not None:
+            # Numeric flags are deliberately language-neutral; translations
+            # explain 1 = present, 0 = absent. Never include raw bytes or IDs.
+            placeholders = {
+                "power": str(int(preview.power_pending)),
+                "checkpoint": str(int(preview.checkpoint_present)),
+                "legacy": str(int(preview.legacy_present)),
+            }
+            if self.status == "inventory_damage":
+                placeholders["incident"] = str(int(preview.incident_present))
+                placeholders["history"] = str(int(preview.history_review_required))
+        return self.async_show_form(step_id="confirm",
+            data_schema=vol.Schema({vol.Required("confirmed", default=False): bool}),
+            errors=errors, description_placeholders=placeholders)
+
+    async def async_step_init(self, user_input=None):
+        try:
+            self.preview_data = await self.bridge.preview(self.expected_issue_id, self.status)
+        except Exception:
+            _LOGGER.debug("Recovery repair preview unavailable", exc_info=True)
+            return self.async_abort(reason="unavailable")
+        self.presented = True
+        return self._form()
+
+    async def async_step_confirm(self, user_input=None):
+        if not self.presented:
+            return await self.async_step_init()
+        if user_input is None:
+            return self._form()
+        if user_input.get("confirmed") is not True:
+            return self._form(errors={"confirmed": "confirmation_required"})
+        try:
+            changed = await self.bridge.apply(self.expected_issue_id, self.status,
+                confirmed=True, preview=self.preview_data)
+        except Exception:
+            # Do not silently refresh approval evidence after a stale preview.
+            # A new flow must show the current evidence before a new approval.
+            _LOGGER.debug("Recovery repair action refused or failed", exc_info=True)
+            return self.async_abort(reason="unavailable")
+        if not changed:
+            return self._form(errors={"base": "still_blocked"})
+        return self.async_create_entry(data={})
+
+
+class UnavailableRepairFlow(RepairsFlow):
+    async def async_step_init(self, user_input=None):
+        return self.async_abort(reason="unavailable")
+
+
+async def async_create_fix_flow(hass, issue_id, data):
+    """Resolve the current entry and issue; fail closed for stale registry data."""
+    if not isinstance(data, dict):
+        return UnavailableRepairFlow()
+    entry_id, status = data.get("entry_id"), data.get("status")
+    if not isinstance(entry_id, str) or not isinstance(status, str):
+        return UnavailableRepairFlow()
+    bridge = hass.data.get(DATA_REPAIRS, {}).get(entry_id)
+    if bridge is None:
+        return UnavailableRepairFlow()
+    try:
+        bridge.require_current(issue_id, status)
+    except RepairError:
+        return UnavailableRepairFlow()
+    return RecoveryRepairFlow(bridge, issue_id, status)

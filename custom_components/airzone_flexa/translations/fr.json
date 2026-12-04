@@ -9,5 +9,249 @@
         "description": "Version de développement. Installation non disponible."
       }
     }
+  },
+  "issues": {
+    "retry_exhausted": {
+      "title": "Reprise automatique épuisée",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Reprise automatique épuisée",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "temporary_failure": {
+      "title": "Panne temporaire pendant la reprise",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Panne temporaire pendant la reprise",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "power_recovery_required": {
+      "title": "Réalimentation nécessaire",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Réalimentation nécessaire",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "settings_recovery_required": {
+      "title": "Restauration des paramètres nécessaire",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Restauration des paramètres nécessaire",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "inventory_repaired": {
+      "title": "Inventaire reconstruit : reprendre la récupération",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Inventaire reconstruit : reprendre la récupération",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "power_repaired": {
+      "title": "Journal électrique reconstruit : reprendre la récupération",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Journal électrique reconstruit : reprendre la récupération",
+            "description": "Relancer uniquement la récupération existante. Une réalimentation ON connue ou des écritures de restauration autorisées peuvent être nécessaires. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "inventory_damage": {
+      "title": "Inventaire manquant ou endommagé",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Inventaire manquant ou endommagé",
+            "description": "Reconstruire uniquement l'inventaire. Les quatre journaux restent inchangés. Obligations (1 = présente, 0 = absente) : alimentation {power}, réinitialisation {checkpoint}, restauration {legacy}, incident {incident}, révision historique {history}.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "incident_journal_damage": {
+      "title": "Journal des incidents manquant ou endommagé",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Journal des incidents manquant ou endommagé",
+            "description": "Reconnaître la perte de l'historique et reconstruire le journal des incidents. Une nouvelle validation des paramètres sera obligatoire. Obligations (1 = présente, 0 = absente) : alimentation {power}, réinitialisation {checkpoint}, restauration {legacy}.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "incident_history_review": {
+      "title": "Vérifier les paramètres après perte des incidents",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Vérifier les paramètres après perte des incidents",
+            "description": "Créer une nouvelle demande de validation des paramètres. Aucun paramètre ni aucune coupure ne sera approuvé à cette étape.",
+            "data": {
+              "confirmed": "Je confirme cette action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
+        }
+      }
+    },
+    "switch_intervention": {
+      "title": "Identité du switch à vérifier",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "incident": {
+      "title": "Un incident actif nécessite une résolution",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "conflicting_settings": {
+      "title": "Sauvegardes de paramètres contradictoires",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "legacy_recovery": {
+      "title": "Restauration précédente encore en attente",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "interrupted_preparation": {
+      "title": "Préparation de récupération interrompue",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "await_manual_confirmation": {
+      "title": "Réalimentation manuelle à confirmer",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "intervention_required": {
+      "title": "Récupération nécessitant une intervention",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "settings_damage": {
+      "title": "Journal des paramètres manquant ou endommagé",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "power_journal_damage": {
+      "title": "Journal électrique manquant ou endommagé",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "waiting_retry": {
+      "title": "En attente de reprise automatique",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    },
+    "recovering": {
+      "title": "Récupération en cours",
+      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+    }
   }
 }

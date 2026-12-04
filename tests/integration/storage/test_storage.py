@@ -9,6 +9,8 @@ import unittest
 from dataclasses import asdict
 
 from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+from custom_components.airzone_flexa.repairs import RepairsBridge, async_create_fix_flow
 from homeassistant.util.file import WriteError
 from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
@@ -1763,3 +1765,124 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(await startup.checkpoints.load())
                 self.assertEqual(switch.calls, [])
                 self.assertEqual(bus.words[259], 230)
+
+    async def make_native_flow(self, bridge):
+        issue = ir.async_get(bridge.hass).async_get_issue("airzone_flexa", bridge.issue_id)
+        flow = await async_create_fix_flow(bridge.hass, bridge.issue_id, issue.data)
+        flow.hass = bridge.hass
+        flow.handler = "airzone_flexa"
+        flow.flow_id = "test_flow"
+        flow.context = {}
+        return flow
+
+    async def test_native_inventory_repair_retains_obligations_and_rotates_issue(self):
+        _, startup, bus, switch, repair = await self.inventory_repair_fixture(obligations=True)
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("inventory_damage")
+        old_id = bridge.issue_id
+        before = await self.inventory_peer_bytes(repair)
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["type"], "form")
+        self.assertEqual(form["description_placeholders"]["checkpoint"], "1")
+        self.assertEqual(form["description_placeholders"]["incident"], "1")
+        denied = await flow.async_step_confirm({"confirmed": False})
+        self.assertEqual(denied["errors"]["confirmed"], "confirmation_required")
+        result = await flow.async_step_confirm({"confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(bridge.status, "inventory_repaired")
+        self.assertNotEqual(bridge.issue_id, old_id)
+        registry = ir.async_get(bridge.hass)
+        self.assertIsNone(registry.async_get_issue("airzone_flexa", old_id))
+        self.assertIsNotNone(registry.async_get_issue("airzone_flexa", bridge.issue_id))
+        self.assertEqual(await self.inventory_peer_bytes(repair), before)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        next_flow = await self.make_native_flow(bridge)
+        await next_flow.async_step_init()
+        self.assertEqual((await next_flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "incident")
+        self.assertFalse(registry.async_get_issue("airzone_flexa", bridge.issue_id).is_fixable)
+        await bridge.close()
+
+    async def test_native_incident_reconstruction_requires_followup_review(self):
+        _, startup, bus, switch, repair = await self.lost_incident_fixture(checkpoint=True)
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("incident_journal_damage")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "incident_history_review")
+        self.assertTrue(await startup.incidents.history_review_required())
+        next_flow = await self.make_native_flow(bridge)
+        await next_flow.async_step_init()
+        self.assertEqual((await next_flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "incident")
+        self.assertIsNotNone(await startup.checkpoints.load())
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        await bridge.close()
+
+    async def test_native_stale_flow_cannot_replace_changed_journal(self):
+        path, startup, bus, switch, repair = await self.inventory_repair_fixture(kind="corrupt")
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("inventory_damage")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        await asyncio.to_thread(path.write_bytes, b'{"changed":')
+        result = await flow.async_step_confirm({"confirmed": True})
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(await asyncio.to_thread(path.read_bytes), b'{"changed":')
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNotNone(ir.async_get(bridge.hass).async_get_issue("airzone_flexa", bridge.issue_id))
+        await bridge.close()
+
+    async def test_native_retry_clears_issue_only_after_verified_startup(self):
+        await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        startup, bus, switch = self.strict_startup()
+        original = bus.read
+        async def fail(address):
+            if address == 0:
+                raise TransportError("Temporary failure")
+            return await original(address)
+        bus.read = fail
+        with self.assertRaises(Exception):
+            await startup.run()
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("retry_exhausted")
+        issue_id = bridge.issue_id
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        bus.read = original
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertIsNone(ir.async_get(bridge.hass).async_get_issue("airzone_flexa", issue_id))
+        self.assertEqual(bridge.status, "normal")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 220)
+        await bridge.close()
+
+    async def test_native_old_issue_and_unloaded_bridge_refuse_action(self):
+        _, startup, bus, switch, repair = await self.inventory_repair_fixture()
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("inventory_damage")
+        old_id = bridge.issue_id
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        bridge.publish("intervention_required")
+        self.assertNotEqual(bridge.issue_id, old_id)
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertTrue(startup.manager.suspended)
+        bridge.publish("inventory_damage")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        await bridge.close()
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertEqual(switch.calls, [])

@@ -9,5 +9,249 @@
         "description": "Development version. Installation unavailable."
       }
     }
+  },
+  "issues": {
+    "retry_exhausted": {
+      "title": "Automatic recovery exhausted",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Automatic recovery exhausted",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "temporary_failure": {
+      "title": "Temporary recovery failure",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Temporary recovery failure",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "power_recovery_required": {
+      "title": "Power recovery required",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Power recovery required",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "settings_recovery_required": {
+      "title": "Settings recovery required",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Settings recovery required",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "inventory_repaired": {
+      "title": "Inventory rebuilt; resume recovery",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Inventory rebuilt; resume recovery",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "power_repaired": {
+      "title": "Power journal rebuilt; resume recovery",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Power journal rebuilt; resume recovery",
+            "description": "Retry only the existing recovery. A known pending ON or authorized restoration writes may be needed. No new power cut.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "inventory_damage": {
+      "title": "Inventory missing or damaged",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Inventory missing or damaged",
+            "description": "Rebuild only the inventory. The four journals remain unchanged. Obligations (1 = present, 0 = absent): power {power}, checkpoint {checkpoint}, restoration {legacy}, incident {incident}, history review {history}.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "incident_journal_damage": {
+      "title": "Incident journal missing or damaged",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Incident journal missing or damaged",
+            "description": "Acknowledge lost history and rebuild the incident journal. Fresh settings approval will be required. Obligations (1 = present, 0 = absent): power {power}, checkpoint {checkpoint}, restoration {legacy}.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "incident_history_review": {
+      "title": "Review settings after lost incident history",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Review settings after lost incident history",
+            "description": "Create a fresh settings review. No settings or power cut will be approved at this step.",
+            "data": {
+              "confirmed": "I confirm this action"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
+        }
+      }
+    },
+    "switch_intervention": {
+      "title": "Switch identity requires verification",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "incident": {
+      "title": "An active incident requires resolution",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "conflicting_settings": {
+      "title": "Conflicting settings snapshots",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "legacy_recovery": {
+      "title": "Previous settings restoration remains",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "interrupted_preparation": {
+      "title": "Interrupted recovery preparation",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "await_manual_confirmation": {
+      "title": "Manual power restoration requires confirmation",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "intervention_required": {
+      "title": "Recovery requires intervention",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "settings_damage": {
+      "title": "Settings journal missing or damaged",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "power_journal_damage": {
+      "title": "Power journal missing or damaged",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "waiting_retry": {
+      "title": "Waiting for automatic recovery",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "recovering": {
+      "title": "Recovery in progress",
+      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    }
   }
 }

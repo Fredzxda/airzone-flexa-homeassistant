@@ -321,3 +321,26 @@ budget may be started. The real runtime is still unimplemented and must
 own the task, invoke it only on startup/existing failed recovery, serialize
 explicit repairs and report status/error to native Repairs; do not rearm on
 every ordinary observation. No new notification dependency.
+
+## Native Repairs, first adapter
+
+RepairsBridge publishes one current native HA issue per explicitly registered
+runtime entry, with translated English/French titles and descriptions.
+Supported fix flows retry existing recovery, rebuild inventory or incident
+journal with explicit preview/confirmation, or initiate a fresh settings
+review after lost history. Raw evidence is never placed in issue data or
+form placeholders. Backend evidence tokens remain authoritative. The bridge
+rotates issue IDs when the next action changes; a successful intermediate
+repair publishes the next issue before the old flow returns CREATE_ENTRY,
+which HA uses to delete the old issue. Failed/stale/unloaded flows abort
+without removing the active issue. Automatic recovery running or maintenance
+ownership blocks actions. The future runtime must serialize issue publication
+with its automatic recovery lifecycle and call bridge.close on unload.
+Five real HA storage/issue-registry TI exercise native flow methods,
+confirmation, unchanged peer bytes, follow-up issues, stale evidence,
+verified retry and unload. No full HA frontend or websocket bootstrap.
+Remaining flows (settings selection, switch identity/manual power, damaged
+power/settings journals, and manual checkpoint confirmation), automatic
+classification/publication of damaged journal states and runtime assembly
+are separate work. Other known blocked states are displayed as nonfixable
+issues for now; HA issue dismissal never changes durable protections.
