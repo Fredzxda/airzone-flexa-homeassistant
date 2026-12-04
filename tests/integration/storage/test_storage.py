@@ -2922,3 +2922,188 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await startup.checkpoints.raw_checkpoint())
         self.assertEqual(bus.words[259], 230)
         await bridge.close()
+
+    async def test_switch_priority_fault_matrix_preserves_settings_approval(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        # The five durable writes are deferral, archive, power evidence,
+        # retirement of the electrical marker, and promotion of settings.
+        for fail_at in range(1, 6):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"switch_priority_fault_{fail_at}"
+                self.switch_id = "switch.flexa"
+                startup, original = await self.approved_settings_before_electrical_failure()
+                await startup.journal.mark_pending(True)
+                old_marker = await startup.journal.raw_marker()
+                self.switch_id = "switch.replacement"
+                startup, bus, switch = self.strict_startup()
+                switch.entity_id = self.switch_id
+                switch.enabled = False
+                self.assertEqual(await startup.run(), "switch_intervention")
+                bridge = self.native_power_bridge(startup)
+                bridge.publish("switch_intervention")
+                writes = []
+                def fail_transition(path, *args, **kwargs):
+                    if str(path).endswith((".incidents", ".power")):
+                        writes.append(Path(path).suffix)
+                        if len(writes) == fail_at:
+                            raise WriteError("Injected electrical transition failure")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                flow = await self.make_native_flow(bridge)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_transition):
+                    result = await flow.async_step_init()
+                    if result["type"] == "form":
+                        result = await flow.async_step_confirm(
+                            {"action": "use_new_switch", "confirmed": True})
+                    self.assertEqual(result["type"], "abort")
+                self.assertEqual(len(writes), fail_at)
+                self.assertEqual(writes, [".incidents", ".incidents", ".incidents",
+                                          ".power", ".incidents"][:fail_at])
+                paused = await startup.incidents.snapshot()
+                self.assertEqual(paused["repairs"], original["repairs"])
+                self.assertEqual(paused.get("deferred", []),
+                                 [] if fail_at == 1 else [original["active"]])
+                if fail_at == 1:
+                    self.assertEqual(paused["active"], original["active"])
+                else:
+                    self.assertEqual(paused["active"]["reason"], "switch_changed")
+                self.assertEqual(switch.calls, [] if fail_at <= 3 else [True])
+                self.assertEqual(bus.words[259], 230)
+                self.assertTrue(startup.manager.suspended)
+                marker = await startup.journal.raw_marker()
+                if fail_at <= 4:
+                    self.assertEqual(marker, old_marker)
+                else:
+                    self.assertEqual(marker, {"pending": False, "switch_id": self.switch_id,
+                                              "incoherent": True})
+                # Preserve the physical switch state across a simulated HA restart.
+                physical_on = switch.enabled
+                commands_before = list(switch.calls)
+                await bridge.close()
+                startup, bus, switch = self.strict_startup()
+                switch.entity_id = self.switch_id
+                switch.enabled = physical_on
+                status = await startup.run()
+                self.assertEqual(status, "switch_intervention" if fail_at <= 4 else "incident")
+                bridge = self.native_power_bridge(startup)
+                bridge.publish(await bridge._route(status))
+                flow = await self.make_native_flow(bridge)
+                self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+                action = "power_restored_manually" if fail_at == 5 else "use_new_switch"
+                self.assertEqual((await flow.async_step_confirm(
+                    {"action": action, "confirmed": True}))["type"], "create_entry")
+                self.assertEqual(commands_before + switch.calls, [True])
+                promoted = await startup.incidents.snapshot()
+                self.assertEqual(promoted["active"], original["active"])
+                self.assertEqual(promoted["repairs"], original["repairs"])
+                self.assertNotIn("deferred", promoted)
+                self.assertEqual(promoted["electrical_revision"], 1)
+                self.assertEqual(len(promoted["power_evidence"]), 1)
+                self.assertIn(old_marker, promoted["power_evidence"].values())
+                self.assertTrue(startup.manager.suspended)
+                await bridge.close()
+                startup, bus, switch = self.strict_startup()
+                self.assertEqual(await startup.run(), "incident")
+                bridge = self.native_settings_bridge(startup, switch)
+                bridge.publish(await bridge._route("incident"))
+                flow = await self.make_native_flow(bridge)
+                self.assertEqual((await flow.async_step_init())["step_id"], "resume")
+                self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"],
+                                 "create_entry")
+                self.assertEqual(bridge.status, "degraded")
+                self.assertEqual(bus.words[259], 220)
+                self.assertEqual(switch.calls, [])
+                self.assertFalse(startup.power.switch_health.can_restart(30))
+                self.assertFalse(startup.manager.suspended)
+                await bridge.close()
+
+    async def test_power_journal_priority_fault_matrix_preserves_original_evidence(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        for damage in ("missing", "corrupt"):
+            for fail_at in range(1, 5):
+                with self.subTest(damage=damage, fail_at=fail_at):
+                    self.entry_id = f"power_priority_{damage}_{fail_at}"
+                    startup, original = await self.approved_settings_before_electrical_failure()
+                    path = startup.journal.store.path
+                    raw = b'{"pending":'
+                    if damage == "missing":
+                        await asyncio.to_thread(path.unlink)
+                    else:
+                        await asyncio.to_thread(path.write_bytes, raw)
+                    startup, bus, switch = self.strict_startup()
+                    with self.assertRaises(StorageError):
+                        await startup.run()
+                    bridge = self.native_power_bridge(startup)
+                    bridge.publish("power_journal_damage")
+                    writes = []
+                    def fail_transition(path, *args, **kwargs):
+                        if str(path).endswith((".incidents", ".power")):
+                            writes.append(Path(path).suffix)
+                            if len(writes) == fail_at:
+                                raise WriteError("Injected journal reconstruction failure")
+                        return write_utf8_file_atomic(path, *args, **kwargs)
+                    flow = await self.make_native_flow(bridge)
+                    with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                               side_effect=fail_transition):
+                        result = await flow.async_step_init()
+                        if result["type"] == "form":
+                            result = await flow.async_step_confirm({"confirmed": True})
+                        self.assertEqual(result["type"], "abort")
+                    self.assertEqual(writes, [".incidents", ".incidents", ".power",
+                                              ".incidents"][:fail_at])
+                    paused = await startup.incidents.snapshot()
+                    self.assertEqual(paused["repairs"], original["repairs"])
+                    self.assertEqual(paused.get("deferred", []),
+                                     [] if fail_at == 1 else [original["active"]])
+                    if fail_at <= 3:
+                        if damage == "missing":
+                            self.assertFalse(path.exists())
+                        else:
+                            self.assertEqual(await asyncio.to_thread(path.read_bytes), raw)
+                    else:
+                        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+                    self.assertTrue(startup.manager.suspended)
+                    self.assertEqual(switch.calls, [])
+                    self.assertEqual(bus.words[259], 230)
+                    await bridge.close()
+                    startup, bus, switch = self.strict_startup()
+                    if fail_at <= 3:
+                        with self.assertRaises(StorageError):
+                            await startup.run()
+                        status = "power_journal_damage"
+                    else:
+                        status = await startup.run()
+                        self.assertEqual(status, "incident")
+                    bridge = self.native_power_bridge(startup)
+                    bridge.publish(await bridge._route(status))
+                    flow = await self.make_native_flow(bridge)
+                    self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+                    self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"],
+                                     "create_entry")
+                    promoted = await startup.incidents.snapshot()
+                    self.assertEqual(promoted["active"], original["active"])
+                    self.assertEqual(promoted["repairs"], original["repairs"])
+                    self.assertNotIn("deferred", promoted)
+                    self.assertEqual(promoted["electrical_revision"], 1)
+                    archived = [a for a in promoted["archives"] if a["reason"] == "invalid_power"]
+                    self.assertEqual(len(archived), 1)
+                    evidence = archived[0]["evidence"]["damage"]
+                    self.assertEqual(evidence["kind"], damage)
+                    if damage == "corrupt":
+                        self.assertEqual(base64.b64decode(evidence["bytes"]), raw)
+                    self.assertEqual(switch.calls, [])
+                    self.assertTrue(startup.manager.suspended)
+                    await bridge.close()
+                    startup, bus, switch = self.strict_startup()
+                    self.assertEqual(await startup.run(), "incident")
+                    bridge = self.native_settings_bridge(startup, switch)
+                    bridge.publish(await bridge._route("incident"))
+                    flow = await self.make_native_flow(bridge)
+                    self.assertEqual((await flow.async_step_init())["step_id"], "resume")
+                    self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"],
+                                     "create_entry")
+                    self.assertEqual(bus.words[259], 220)
+                    self.assertEqual(switch.calls, [])
+                    self.assertEqual(bridge.status, "degraded")
+                    self.assertFalse(startup.manager.suspended)
+                    await bridge.close()
