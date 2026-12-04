@@ -31,12 +31,15 @@ class GlobalRecoveryRecord:
     def _validate(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
         if not isinstance(data, dict) or set(data) not in (
-                fields, fields | {"power_confirmation"}):
+                fields, fields | {"power_confirmation"},
+                fields | {"power_confirmation", "settings_approval"}):
             raise ValueError("Invalid global recovery record")
         if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("Unsupported global recovery version")
-        if (data["phase"] not in ("archived", "power_confirmed", "reconstructing", "reconstructed")
-                or ("power_confirmation" in data) != (data["phase"] != "archived")):
+        if (data["phase"] not in ("archived", "power_confirmed", "reconstructing",
+                                  "reconstructed", "settings_approved")
+                or ("power_confirmation" in data) != (data["phase"] != "archived")
+                or ("settings_approval" in data) != (data["phase"] == "settings_approved")):
             raise ValueError("Unsupported global recovery phase")
         if UUID(data["recovery_id"]).hex != data["recovery_id"]:
             raise ValueError("Invalid global recovery identity")
@@ -104,6 +107,21 @@ class GlobalRecoveryRecord:
                         or len(proof["power_digest"]) != 64
                         or any(c not in "0123456789abcdef" for c in proof["power_digest"])))):
                 raise ValueError("Invalid global electrical confirmation")
+        if data["phase"] == "settings_approved":
+            approval = data["settings_approval"]
+            if not isinstance(approval, dict) or set(approval) != {
+                    "mode", "settings", "source", "previous_incident", "reapproved"}:
+                raise ValueError("Invalid global settings approval")
+            _, settings = self.startup.incidents._decode_repair(approval)
+            if tuple(z.zone for z in settings) != tuple(sorted(scope["zones"])):
+                raise ValueError("Incomplete global settings approval")
+            if (not isinstance(approval["source"], str) or not approval["source"]
+                    or type(approval["reapproved"]) is not bool
+                    or (approval["previous_incident"] is not None and
+                        (not isinstance(approval["previous_incident"], str)
+                         or not approval["previous_incident"]))
+                    or (approval["reapproved"] and approval["previous_incident"] is None)):
+                raise ValueError("Invalid global approval provenance")
         return data
 
     async def load(self):
@@ -139,6 +157,17 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global reconstruction phase unverified")
+        return updated
+
+    async def save_settings_approval(self, expected, approval):
+        """Persist the complete choice before any register restoration."""
+        if expected["phase"] != "reconstructed" or await self.load() != expected:
+            raise RepairError("Global settings approval phase changed")
+        updated = {**expected, "phase": "settings_approved", "settings_approval": approval}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global settings approval unverified")
         return updated
 
     async def archive(self, token, *, confirmed=False):

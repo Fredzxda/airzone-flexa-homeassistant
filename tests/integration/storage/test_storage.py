@@ -24,6 +24,7 @@ from custom_components.airzone_flexa.global_recovery_diagnosis import GlobalReco
 from custom_components.airzone_flexa.global_recovery_record import GlobalRecoveryRecord
 from custom_components.airzone_flexa.global_power_repair import GlobalPowerRepair
 from custom_components.airzone_flexa.global_journal_reconstruction import GlobalJournalReconstruction
+from custom_components.airzone_flexa.global_settings_review import GlobalSettingsReview
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -3853,3 +3854,124 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(switch.calls, [])
                 self.assertEqual(bus.words[259], 230)
                 self.assertTrue(startup.manager.suspended)
+
+    async def global_settings_fixture(self, *, saved_approval=False):
+        if saved_approval:
+            startup, original = await self.approved_settings_before_electrical_failure()
+            await asyncio.to_thread(startup.journal.store.path.unlink)
+            await asyncio.to_thread(startup.legacy.store.path.unlink)
+        startup, bus, switch, original, reconstruction = await self.global_reconstruction_fixture()
+        await reconstruction.reconstruct(await reconstruction.preview(), confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        return startup, bus, switch, original, GlobalSettingsReview(startup, verify)
+
+    async def test_global_settings_review_total_loss_requires_explicit_complete_approval(self):
+        startup, bus, switch, original, review = await self.global_settings_fixture()
+        before = await review.record.load()
+        preview = await review.preview()
+        self.assertEqual([c.source for c in preview.candidates], ["live"])
+        self.assertTrue(preview.history_review)
+        self.assertIsNone(preview.previous)
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="live")
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="custom", settings=(), confirmed=True)
+        self.assertEqual(await review.record.load(), before)
+        self.assertEqual(await review.approve(preview, source="custom",
+            settings=self.settings, confirmed=True), "global_recovery")
+        result = await review.record.load()
+        self.assertEqual(result["phase"], "settings_approved")
+        self.assertEqual(result["settings_approval"]["settings"], [asdict(z) for z in self.settings])
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        self.assertEqual(await GlobalRecoveryRecord(startup).load(), result)
+
+    async def test_global_settings_review_prefers_compatible_saved_approval(self):
+        startup, bus, switch, original, review = await self.global_settings_fixture(saved_approval=True)
+        peers = await startup.incidents.snapshot()
+        preview = await review.preview()
+        self.assertEqual(preview.preferred.source, "saved_approval")
+        self.assertEqual(preview.previous.settings, self.settings)
+        self.assertIn("incident_restoration", [c.source for c in preview.candidates])
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="live", confirmed=True)
+        await review.approve(preview, source="saved_approval", confirmed=True)
+        result = await review.record.load()
+        self.assertEqual(result["settings_approval"]["previous_incident"], peers["active"]["incident_id"])
+        self.assertFalse(result["settings_approval"]["reapproved"])
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_settings_review_incompatible_approval_requires_replacement(self):
+        startup, bus, switch, original, review = await self.global_settings_fixture(saved_approval=True)
+        peers = await startup.incidents.snapshot()
+        bus.words[0] = 1
+        preview = await review.preview()
+        self.assertIsNotNone(preview.previous)
+        self.assertFalse(preview.previous.compatible)
+        self.assertIsNone(preview.preferred)
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="saved_approval", confirmed=True,
+                                 replace_previous=True)
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="live", confirmed=True)
+        await review.approve(preview, source="live", confirmed=True, replace_previous=True)
+        result = await review.record.load()
+        self.assertTrue(result["settings_approval"]["reapproved"])
+        self.assertEqual(result["settings_approval"]["mode"], 1)
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(bus.words[0], 1)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_settings_review_stale_live_and_peer_refused(self):
+        startup, bus, switch, original, review = await self.global_settings_fixture()
+        preview = await review.preview()
+        bus.words[259] = 231
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="live", confirmed=True)
+        bus.words[259] = 230
+        bus.words[0] = 0
+        with self.assertRaises(RepairError):
+            await review.preview()
+        self.assertEqual(bus.words[0], 0)
+        bus.words[0] = 4
+        preview = await review.preview()
+        await startup.legacy.save([asdict(z) for z in self.settings])
+        with self.assertRaises(RepairError):
+            await review.approve(preview, source="live", confirmed=True)
+        self.assertEqual((await review.record.load())["phase"], "reconstructed")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_settings_review_failed_save_and_concurrent_confirmation(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, review = await self.global_settings_fixture()
+        preview = await review.preview()
+        before = await review.record.load()
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist global settings approval")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await review.approve(preview, source="live", confirmed=True)
+        self.assertEqual(await review.record.load(), before)
+        results = await asyncio.gather(
+            review.approve(preview, source="live", confirmed=True),
+            review.approve(preview, source="custom", settings=self.settings, confirmed=True),
+            return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        self.assertEqual((await review.record.load())["phase"], "settings_approved")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
