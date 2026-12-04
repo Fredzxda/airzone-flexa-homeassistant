@@ -9,10 +9,17 @@ from pathlib import Path
 
 from homeassistant.core import CoreState
 from homeassistant.helpers.storage import Store
+from .retry_fault import TransientRecoveryFailure
+
+_UNKNOWN = object()
 
 
 class StorageError(RuntimeError):
     """Critical persistence could not be established."""
+
+
+class TemporaryStorageError(StorageError, TransientRecoveryFailure):
+    """I/O unavailable or an attempted write left the previous payload intact."""
 
 
 class MissingJournalError(StorageError):
@@ -60,7 +67,7 @@ class VerifiedStore:
                 raise MissingJournalError(f"Missing critical journal: {self.key}") from err
             return None
         except OSError as err:
-            raise StorageError(f"Unreadable critical journal: {self.key}") from err
+            raise TemporaryStorageError(f"Unreadable critical journal: {self.key}") from err
 
     def _decode(self, raw):
         if raw is None:
@@ -116,11 +123,14 @@ class VerifiedStore:
         if self.hass.state in (CoreState.stopping, CoreState.final_write, CoreState.stopped):
             raise StorageError(f"Critical journal write refused during shutdown: {self.key}")
 
-    async def _commit(self, snapshot, expected_json):
+    async def _commit(self, snapshot, expected_json, previous_json):
         self.require_writable()
         await self._store.async_save(snapshot)
         actual = await self.hass.async_add_executor_job(self._read_disk)
         if actual is None or _canonical(actual) != expected_json:
+            if (actual is not None and previous_json is not _UNKNOWN
+                    and _canonical(actual) == previous_json):
+                raise TemporaryStorageError(f"Critical journal unchanged after write: {self.key}")
             raise StorageError(f"Critical journal persistence not confirmed: {self.key}")
         self.require_writable()
 
@@ -128,8 +138,8 @@ class VerifiedStore:
         async with self.lock:
             self.require_writable()
             # Never overwrite unreadable evidence, even with a valid new payload.
-            await self.hass.async_add_executor_job(self._read_disk)
-            await self._save_payload(data)
+            previous = await self.hass.async_add_executor_job(self._read_disk)
+            await self._save_payload(data, previous_json=_canonical(previous))
 
     async def replace_payload(self, data, *, expected):
         """Explicit repair of a readable payload with compare-and-save."""
@@ -155,7 +165,7 @@ class VerifiedStore:
             else:
                 raise StorageError(f"Journal already exists: {self.key}")
 
-    async def _save_payload(self, data):
+    async def _save_payload(self, data, *, previous_json=_UNKNOWN):
         if not isinstance(data, dict):
             raise StorageError("Critical journal payload must be a mapping")
         try:
@@ -165,7 +175,7 @@ class VerifiedStore:
             raise StorageError(f"Invalid critical journal payload: {self.key}") from err
         # Finish an already-started disk commit before releasing the lock on
         # cancellation. The caller still receives cancellation, never success.
-        task = asyncio.create_task(self._commit(snapshot, expected_json))
+        task = asyncio.create_task(self._commit(snapshot, expected_json, previous_json))
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:

@@ -1,6 +1,6 @@
 """Coordinate durable full recovery and startup continuation."""
 from .power import PowerController, PreparationCancelled, PowerError
-from .recovery import RecoveryCoordinator, RecoveryError
+from .recovery import RecoveryCoordinator, RecoveryError, TemporaryRecoveryError
 from .recovery_checkpoint import RecoveryCheckpoint
 from .checkpoint_executor import CheckpointExecutor
 from .restoration import restoration_writes
@@ -28,7 +28,7 @@ class DurableRecovery(RecoveryCoordinator):
         if owner is None or owner is not self.manager.maintenance_owner:
             raise RecoveryError("Exclusive maintenance required")
         if await self._read(owner, ZONE_PRESENCE) & self.mask != self.mask:
-            raise RecoveryError("Missing zones")
+            raise TemporaryRecoveryError("Missing zones")
         if await self._read(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
             raise RecoveryError("Operating mode changed")
         for zone in checkpoint.settings:

@@ -1,6 +1,7 @@
 """Startup routing before any ordinary producers or power authorization."""
 import asyncio
 from .power import PowerError
+from .retry_fault import TransientRecoveryFailure
 
 
 class DurableStartup:
@@ -15,13 +16,19 @@ class DurableStartup:
         self.incidents = incidents
         self.inventory = inventory
         self.lock = asyncio.Lock()
+        self.attempt_id = 0
+        self.retryable = False
 
-    async def retry(self):
+    async def retry(self, *, expected_attempt=None):
         """Explicit retry of a blocked startup, never a new recovery request."""
-        return await self.run(retry=True)
+        return await self.run(retry=True, expected_attempt=expected_attempt)
 
-    async def run(self, *, retry=False):
+    async def run(self, *, retry=False, expected_attempt=None):
         async with self.lock:
+            if expected_attempt is not None and expected_attempt != self.attempt_id:
+                return "retry_superseded"
+            self.attempt_id += 1
+            self.retryable = False
             if retry and "startup" not in self.manager.suspension_reasons:
                 raise RuntimeError("No blocked startup to retry")
             if self.manager.maintenance_owner is not None:
@@ -58,6 +65,9 @@ class DurableStartup:
                         await self.power.recover_interrupted()
                     except PowerError:
                         unconfirmed = True
+                    except TransientRecoveryFailure:
+                        self.retryable = True
+                        return "power_recovery_required"
                     except Exception:
                         return "power_recovery_required"
                     if not unconfirmed:
@@ -78,6 +88,7 @@ class DurableStartup:
                         # Electrical recovery retains priority, but never replay
                         # settings until a new explicit review is established.
                         if unconfirmed:
+                            self.retryable = True
                             return "power_recovery_required"
                         if await self.incidents.current_incident() is not None:
                             return "incident"
@@ -92,9 +103,11 @@ class DurableStartup:
                 if unconfirmed:
                     if (checkpoint is None or checkpoint.stage == "prepared"
                             or checkpoint.switch_id != self.journal.switch_id):
+                        self.retryable = True
                         return "power_recovery_required"
                     failures = await self.recovery.resume_after_unconfirmed_power(expected=checkpoint)
                     if failures:
+                        self.retryable = self._transient_failures(failures)
                         self.manager.suspend(reason="startup")
                         return "settings_recovery_required"
                     return "degraded"
@@ -119,10 +132,20 @@ class DurableStartup:
                 self.manager.resume(reason="startup")
                 failures = await self.recovery.resume()
                 if failures:
+                    self.retryable = self._transient_failures(failures)
                     self.manager.suspend(reason="startup")
                     return "settings_recovery_required"
                 marker = await self.journal.raw_marker()
                 return "degraded" if marker is not None and marker.get("incoherent") is True else "normal"
-            except BaseException:
+            except BaseException as err:
+                self.retryable = isinstance(err, TransientRecoveryFailure)
                 self.manager.suspend(reason="startup")
                 raise
+
+    @staticmethod
+    def _transient_failures(failures):
+        # A confirmed mismatch is not proof of a communication outage.
+        return all(getattr(f, "status", None) == "verification_unavailable"
+                   or (getattr(f, "status", None) == "expired"
+                       and getattr(f, "observed", None) is None)
+                   for f in failures)

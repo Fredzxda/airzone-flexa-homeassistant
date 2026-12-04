@@ -18,6 +18,7 @@ from custom_components.airzone_flexa.conflicting_settings_repair import Conflict
 from custom_components.airzone_flexa.power_journal_repair import PowerJournalRepair
 from custom_components.airzone_flexa.incident_journal_repair import IncidentJournalRepair
 from custom_components.airzone_flexa.inventory_repair import InventoryRepair
+from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
 from tests.fixtures.recovery import Bus
@@ -1665,3 +1666,100 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.inventory_peer_bytes(repair), before)
         self.assertEqual(await startup.retry(), "incident_history_review")
         self.assertTrue(manager.suspended)
+
+    async def test_automatic_recovery_resumes_after_transient_register_failure(self):
+        await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        startup, bus, switch = self.strict_startup()
+        original = bus.read
+        fail = True
+        async def read(address):
+            if fail and address == 0:
+                raise TransportError("Temporary communication loss")
+            return await original(address)
+        bus.read = read
+        delays = []
+        async def sleep(delay):
+            nonlocal fail
+            delays.append(delay)
+            self.assertTrue(startup.manager.suspended)
+            self.assertIsNotNone(await startup.checkpoints.load())
+            fail = False
+        auto = AutomaticRecovery(startup, sleep=sleep)
+        self.assertEqual(await auto.start(), "normal")
+        self.assertEqual(delays, [30])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertFalse(startup.manager.suspended)
+
+    async def test_automatic_recovery_after_missing_zone_during_validation(self):
+        await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        startup, bus, switch = self.strict_startup()
+        original = bus.read
+        presence_reads = 0
+        missing = True
+        async def read(address):
+            nonlocal presence_reads
+            if address == 9:
+                presence_reads += 1
+                if missing and presence_reads > 1:
+                    return 0
+            return await original(address)
+        bus.read = read
+        async def sleep(delay):
+            nonlocal missing
+            self.assertEqual(delay, 30)
+            self.assertTrue(startup.manager.suspended)
+            missing = False
+        auto = AutomaticRecovery(startup, sleep=sleep)
+        self.assertEqual(await auto.start(), "normal")
+        self.assertEqual(auto.retries, 1)
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 220)
+
+    async def test_automatic_recovery_after_failed_checkpoint_write(self):
+        await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        startup, bus, switch = self.strict_startup()
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        failed = True
+        def fail_checkpoint(path, *args, **kwargs):
+            if failed and str(path).endswith(".checkpoint"):
+                raise WriteError("Temporary disk write failure")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        async def sleep(delay):
+            nonlocal failed
+            self.assertEqual(delay, 30)
+            self.assertTrue(startup.manager.suspended)
+            self.assertEqual((await startup.checkpoints.load()).stage, "minimum")
+            failed = False
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            auto = AutomaticRecovery(startup, sleep=sleep)
+            self.assertEqual(await auto.start(), "normal")
+        self.assertEqual(auto.retries, 1)
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+
+    async def test_automatic_recovery_does_not_retry_corruption_or_changed_mode(self):
+        for fault in ("corrupt", "mode"):
+            with self.subTest(fault=fault):
+                self.entry_id = "automatic_" + fault
+                journals = await self.provision_inventory()
+                await self.seed_checkpoint("minimum")
+                if fault == "corrupt":
+                    await asyncio.to_thread(journals.incidents.storage.path.write_bytes, b'{')
+                startup, bus, switch = self.strict_startup()
+                if fault == "mode":
+                    bus.words[0] = 1
+                async def sleep(delay):
+                    raise AssertionError("Permanent fault must not schedule retry")
+                auto = AutomaticRecovery(startup, sleep=sleep)
+                self.assertEqual(await auto.start(), "intervention_required")
+                self.assertTrue(startup.manager.suspended)
+                self.assertIsNotNone(await startup.checkpoints.load())
+                self.assertEqual(switch.calls, [])
+                self.assertEqual(bus.words[259], 230)

@@ -6,10 +6,19 @@ from .registers import (ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK, ZONE_MIN,
                         ZONE_MAX, ZONE_TARGET, ZONE_STATE, presence_mask,
                         zone_address)
 from .restoration import ZoneSettings, plan
+from .retry_fault import TransientRecoveryFailure
 
 
 class RecoveryError(Exception):
     pass
+
+
+class TemporaryRecoveryError(RecoveryError, TransientRecoveryFailure):
+    """Unavailable live evidence, not contradictory evidence."""
+
+
+class PresenceTimeout(TimeoutError, TransientRecoveryFailure):
+    """Configured thermostats did not return within the recovery wait."""
 
 
 class RecoveryCoordinator:
@@ -29,21 +38,26 @@ class RecoveryCoordinator:
         result = await self.manager.execute(address, owner=owner,
                                             presence_mask=mask, timeout=12,
                                             max_attempts=1)
-        if result.status != "confirmed":
+        if result.status == "expired":
+            raise TemporaryRecoveryError(f"Unconfirmed register {address}")
+        if result.status != "confirmed" or result.value is None:
             raise RecoveryError(f"Unconfirmed register {address}")
         return result.value
 
     async def _wait(self, owner):
-        async with asyncio.timeout(self.wait_seconds):
-            while True:
-                try:
-                    word = await self._read(owner, ZONE_PRESENCE)
-                    if word & self.mask == self.mask:
-                        return
-                except RecoveryError:
-                    pass
-                await self.sleep(5)
-                await asyncio.sleep(0)  # Yield even with an injected nonblocking sleep.
+        try:
+            async with asyncio.timeout(self.wait_seconds):
+                while True:
+                    try:
+                        word = await self._read(owner, ZONE_PRESENCE)
+                        if word & self.mask == self.mask:
+                            return
+                    except RecoveryError:
+                        pass
+                    await self.sleep(5)
+                    await asyncio.sleep(0)  # Yield even with an injected nonblocking sleep.
+        except TimeoutError as err:
+            raise PresenceTimeout("Configured zones did not return") from err
 
     async def snapshot(self, owner):
         settings = []

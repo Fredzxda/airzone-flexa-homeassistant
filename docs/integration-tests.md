@@ -295,3 +295,29 @@ is possible. Simultaneous damage, unsupported formats, mismatched identities
 and missing peer evidence require a separate explicit recovery path.
 Runtime must serialize all mutations; external writers are not coordinated.
 No native Repairs UI or automatic retry is added by this change.
+
+## Bounded automatic recovery
+
+AutomaticRecovery owns a single asyncio task for initial durable startup or
+an existing failed recovery. It retries only explicitly typed transient
+faults or unconfirmed electrical recovery / unavailable register verification
+with the startup block still in place. Default delays: 30, 60, 120, 240,
+300 seconds between attempts (six attempts including the initial one).
+Mode/limit changes, confirmed mismatches, missing/corrupt journals, unknown
+errors and explicit intervention states do not trigger automatic retry.
+VerifiedStore classifies actual read I/O failure and a normal save leaving
+the exact previous payload intact as temporary, not arbitrary conflicting
+read-back. Each retry re-enters DurableStartup, never fresh recovery or OFF.
+The existing recovery presence wait and register batches are reused; there
+is no additional periodic probe or change to normal burst reads. Existing
+startup/maintenance guards stay active. A user retry or maintenance epoch
+change supersedes a waiting timer; close cancels the timer or drains an
+active attempt. Nine TU and four real-storage TI cover transient recovery,
+backoff/exhaustion, confirmation/mode/corruption stops, deduplication,
+supersession, unload, register and storage failures. Tests inject delay
+callbacks, not wall-clock waits. Retry budget is per task, not persisted;
+after HA restart the durable obligations are re-read and a new bounded
+budget may be started. The real runtime is still unimplemented and must
+own the task, invoke it only on startup/existing failed recovery, serialize
+explicit repairs and report status/error to native Repairs; do not rearm on
+every ordinary observation. No new notification dependency.
