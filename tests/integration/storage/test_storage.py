@@ -28,6 +28,7 @@ from custom_components.airzone_flexa.global_settings_review import GlobalSetting
 from custom_components.airzone_flexa.global_settings_restoration import GlobalSettingsRestoration
 from custom_components.airzone_flexa.global_obligation_retirement import GlobalObligationRetirement
 from custom_components.airzone_flexa.global_settings_revision import GlobalSettingsRevision
+from custom_components.airzone_flexa.global_evidence_revision import GlobalEvidenceRevision
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -4445,4 +4446,131 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["evidence"], original["evidence"])
         self.assertEqual(switch.calls, [])
         self.assertEqual(bus.words[259], 230)
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_evidence_revision_recovers_lost_readable_peers_and_approval(self):
+        startup, peers = await self.approved_settings_before_electrical_failure()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        reconstruction = GlobalJournalReconstruction(startup, verify)
+        old_preview = await reconstruction.preview()
+        for store in (startup.checkpoints.store, startup.legacy.store, startup.incidents.storage):
+            await asyncio.to_thread(store.path.unlink)
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.preview()
+        self.assertEqual(preview.recoverable_peers, ("checkpoint", "restoration", "incidents"))
+        with self.assertRaises(RepairError):
+            await revision.revise(preview)
+        await revision.revise(preview, confirmed=True)
+        result = await archive.load()
+        self.assertEqual(result["phase"], "archived")
+        self.assertEqual(result["evidence_history"][0]["evidence"], original["evidence"])
+        self.assertIn("power_confirmation", result["evidence_history"][0])
+        self.assertNotIn("power_confirmation", result)
+        await power.confirm(await power.preview(), confirmed=True)
+        with self.assertRaises(RepairError):
+            await reconstruction.reconstruct(old_preview, confirmed=True)
+        await reconstruction.reconstruct(await reconstruction.preview(), confirmed=True)
+        self.assertEqual(await startup.incidents.snapshot(), peers)
+        review = GlobalSettingsReview(startup, verify)
+        self.assertEqual((await review.preview()).preferred.settings, self.settings)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_evidence_revision_replacement_switch_requires_fresh_manual_proof(self):
+        journals = await self.provision_inventory()
+        await journals.power.mark_pending(True)
+        await asyncio.to_thread(journals.incidents.storage.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        self.switch_id = "switch.replacement"
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.preview()
+        self.assertEqual(preview.old_switch, "switch.flexa")
+        self.assertEqual(preview.new_switch, self.switch_id)
+        self.assertFalse(preview.pending_on)
+        await revision.revise(preview, confirmed=True)
+        archive = GlobalRecoveryRecord(startup)
+        result = await archive.load()
+        self.assertEqual(result["evidence_history"], [original])
+        self.assertEqual(result["scope"]["switch_id"], self.switch_id)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        preview = await power.preview()
+        self.assertEqual(preview.power_detail, "different_switch_pending")
+        self.assertEqual(preview.evidence_revision, 1)
+        await power.confirm(preview, confirmed=True)
+        self.assertEqual(await startup.journal.raw_marker(),
+                         {"pending": True, "switch_id": "switch.flexa"})
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_evidence_revision_refuses_divergent_readable_peer(self):
+        journals = await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        await asyncio.to_thread(journals.power.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        await startup.checkpoints.store.async_save({"checkpoint": None})
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.preview()
+        self.assertIn("checkpoint", preview.conflicts)
+        with self.assertRaises(RepairError):
+            await revision.revise(preview, confirmed=True)
+        self.assertEqual(await archive.load(), original)
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_evidence_revision_atomic_failure_and_aba_confirmation(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, reconstruction = await self.global_reconstruction_fixture()
+        archive = GlobalRecoveryRecord(startup)
+        before = await archive.load()
+        power = startup.journal.store
+        await power.create_missing({"pending": False, "switch_id": self.switch_id})
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.preview()
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist evidence revision")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await revision.revise(preview, confirmed=True)
+        self.assertEqual(await archive.load(), before)
+        results = await asyncio.gather(
+            revision.revise(preview, confirmed=True),
+            revision.revise(preview, confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        await asyncio.to_thread(power.path.unlink)
+        await revision.revise(await revision.preview(), confirmed=True)
+        result = await archive.load()
+        self.assertEqual(result["token"], original["token"])
+        self.assertEqual(len(result["evidence_history"]), 2)
+        self.assertEqual(result["evidence_history"][0], before)
+        await power.create_missing({"pending": False, "switch_id": self.switch_id})
+        with self.assertRaises(RepairError):
+            await revision.revise(preview, confirmed=True)
+        self.assertEqual(await archive.load(), result)
+        self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)

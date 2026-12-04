@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 
 from .global_power_repair import GlobalPowerRepair
+from .global_recovery_record import latest_readable_peer
 from .journal_inventory import JOURNALS
 from .repair_settings import RepairError
 
@@ -54,8 +55,16 @@ class GlobalJournalReconstruction(GlobalPowerRepair):
         for name, empty in (("checkpoint", {"checkpoint": None}),
                             ("restoration", {"settings": None})):
             if evidence[name]["status"] != "readable":
-                targets[name] = empty
+                previous = latest_readable_peer(record, name)
+                targets[name] = (empty if previous is None else
+                    stores[name]._decode(base64.b64decode(previous["bytes"], validate=True)))
         if evidence["incidents"]["status"] != "readable":
+            previous = latest_readable_peer(record, "incidents")
+            if previous is not None:
+                targets["incidents"] = stores["incidents"]._decode(
+                    base64.b64decode(previous["bytes"], validate=True))
+                self.startup.incidents.validate_payload(targets["incidents"])
+                return evidence, targets
             review_id = record["recovery_id"]
             review = {"incident_id": review_id, "reason": "invalid_settings",
                       "evidence": {"kind": "incident_history_loss",

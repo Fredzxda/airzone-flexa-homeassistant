@@ -20,6 +20,22 @@ from .verified_store import StorageError
 # Limit the inline archive's aggregate size, not only individual file reads.
 # Larger evidence needs a separate streaming archival implementation.
 MAX_INLINE_ARCHIVE_BYTES = 8 * 1024 * 1024
+MAX_EVIDENCE_REVISIONS = 64
+
+
+def capture_evidence(diagnosis):
+    return [{"name": j.name, "status": j.status, "detail": j.detail,
+             "digest": j.digest, "bytes": None if j.raw is None else
+             base64.b64encode(j.raw).decode("ascii")} for j in diagnosis.journals]
+
+
+def latest_readable_peer(record, name):
+    """Last readable archived observation, including superseded evidence."""
+    for snapshot in (record, *reversed(record.get("evidence_history", []))):
+        item = next(j for j in snapshot["evidence"] if j["name"] == name)
+        if item["status"] == "readable":
+            return item
+    return None
 
 
 class GlobalRecoveryRecord:
@@ -29,6 +45,31 @@ class GlobalRecoveryRecord:
         self.store = startup.inventory._store("global_recovery")
 
     def _validate(self, data):
+        if not isinstance(data, dict):
+            raise ValueError("Invalid global recovery record")
+        history = data.get("evidence_history", [])
+        if not isinstance(history, list) or len(history) > MAX_EVIDENCE_REVISIONS:
+            raise ValueError("Invalid global evidence history")
+        current = {key: value for key, value in data.items() if key != "evidence_history"}
+        self._validate_snapshot(current)
+        total = 0
+        for snapshot in [*history, current]:
+            if snapshot is not current:
+                if (not isinstance(snapshot, dict) or "evidence_history" in snapshot
+                        or snapshot.get("recovery_id") != current["recovery_id"]
+                        or snapshot.get("phase") not in ("archived", "power_confirmed")
+                        or "settings_revision" in snapshot or "settings_history" in snapshot):
+                    raise ValueError("Invalid historical evidence revision")
+                self._validate_snapshot(snapshot)
+                if snapshot["scope"]["zones"] != current["scope"]["zones"]:
+                    raise ValueError("Historical zone scope mismatch")
+            total += sum(len(base64.b64decode(j["bytes"], validate=True))
+                         for j in snapshot["evidence"] if j["bytes"] is not None)
+            if total > MAX_INLINE_ARCHIVE_BYTES:
+                raise ValueError("Cumulative archive size exceeded")
+        return data
+
+    def _validate_snapshot(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
         if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision"} not in (
                 fields, fields | {"power_confirmation"},
@@ -240,6 +281,30 @@ class GlobalRecoveryRecord:
             raise StorageError("Global retirement phase unverified")
         return updated
 
+    async def save_evidence_revision(self, expected, diagnosis):
+        """Under startup/power locks: preserve prior snapshot before resetting proof."""
+        if (expected["phase"] not in ("archived", "power_confirmed")
+                or await self.load() != expected or diagnosis.token is None):
+            raise RepairError("Global evidence revision changed")
+        scope = self.inspector.scope()
+        if any(scope[key] != expected["scope"][key]
+               for key in ("entry_id", "controller_id", "zones")):
+            raise RepairError("Changed controller or zone scope needs separate review")
+        history = list(expected.get("evidence_history", []))
+        history.append({key: value for key, value in expected.items()
+                        if key != "evidence_history"})
+        updated = {"version": 1, "recovery_id": expected["recovery_id"],
+                   "phase": "archived", "scope": scope, "token": diagnosis.token,
+                   "evidence": capture_evidence(diagnosis), "evidence_history": history}
+        try:
+            self._validate(updated)
+        except ValueError as err:
+            raise RepairError("Evidence revision exceeds supported archive bounds or format") from err
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global evidence revision unverified")
+        return updated
+
     async def archive(self, token, *, confirmed=False):
         if confirmed is not True or not isinstance(token, str):
             raise RepairError("Explicit archival confirmation required")
@@ -260,11 +325,7 @@ class GlobalRecoveryRecord:
                 raise RepairError("Global archive exceeds inline storage limit")
             record = {"version": 1, "recovery_id": uuid4().hex,
                       "phase": "archived", "scope": self.inspector.scope(),
-                      "token": token, "evidence": [
-                          {"name": j.name, "status": j.status, "detail": j.detail,
-                           "digest": j.digest, "bytes": None if j.raw is None else
-                           base64.b64encode(j.raw).decode("ascii")}
-                          for j in diagnosis.journals]}
+                      "token": token, "evidence": capture_evidence(diagnosis)}
             self._validate(record)
             await self.store.async_save(record)
             if await self.load() != record:

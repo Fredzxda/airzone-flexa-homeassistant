@@ -25,6 +25,7 @@ class GlobalPowerPreview:
     present_zones: tuple[int, ...] | None
     mode: int | None
     pending_on: bool
+    evidence_revision: int = 0
 
     @property
     def ready(self):
@@ -93,7 +94,8 @@ class GlobalPowerRepair(SettingsRepairSession):
                 state, confirmed, present, mode = "unknown", False, None, None
         return GlobalPowerPreview(record["recovery_id"], record["token"],
             self.startup.journal.switch_id, observed.digest, observed.detail,
-            state, confirmed, self.repair.zones, present, mode, pending)
+            state, confirmed, self.repair.zones, present, mode, pending,
+            len(record.get("evidence_history", [])))
 
     async def preview(self):
         async with self._owned() as (owner, _):
