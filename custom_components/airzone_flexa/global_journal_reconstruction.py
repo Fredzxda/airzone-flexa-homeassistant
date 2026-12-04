@@ -89,7 +89,9 @@ class GlobalJournalReconstruction(GlobalPowerRepair):
                     return "done"
                 return "write"
             return "preserve"
-        if record["phase"] in ("reconstructing", "reconstructed", "settings_approved") and name in targets and observed.raw is not None:
+        if (record["phase"] in ("reconstructing", "reconstructed", "settings_approved",
+                                "settings_restoring", "settings_verified")
+                and name in targets and observed.raw is not None):
             try:
                 payload = store._decode(observed.raw)
             except (RuntimeError, ValueError):

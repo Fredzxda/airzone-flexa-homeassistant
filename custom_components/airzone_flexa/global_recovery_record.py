@@ -37,9 +37,11 @@ class GlobalRecoveryRecord:
         if type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("Unsupported global recovery version")
         if (data["phase"] not in ("archived", "power_confirmed", "reconstructing",
-                                  "reconstructed", "settings_approved")
+                                  "reconstructed", "settings_approved", "settings_restoring",
+                                  "settings_verified")
                 or ("power_confirmation" in data) != (data["phase"] != "archived")
-                or ("settings_approval" in data) != (data["phase"] == "settings_approved")):
+                or ("settings_approval" in data) != (data["phase"] in (
+                    "settings_approved", "settings_restoring", "settings_verified"))):
             raise ValueError("Unsupported global recovery phase")
         if UUID(data["recovery_id"]).hex != data["recovery_id"]:
             raise ValueError("Invalid global recovery identity")
@@ -107,7 +109,7 @@ class GlobalRecoveryRecord:
                         or len(proof["power_digest"]) != 64
                         or any(c not in "0123456789abcdef" for c in proof["power_digest"])))):
                 raise ValueError("Invalid global electrical confirmation")
-        if data["phase"] == "settings_approved":
+        if data["phase"] in ("settings_approved", "settings_restoring", "settings_verified"):
             approval = data["settings_approval"]
             if not isinstance(approval, dict) or set(approval) != {
                     "mode", "settings", "source", "previous_incident", "reapproved"}:
@@ -168,6 +170,19 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global settings approval unverified")
+        return updated
+
+    async def advance_settings_restoration(self, expected, phase):
+        """Internal transition under exclusive repair ownership."""
+        transitions = {"settings_approved": "settings_restoring",
+                       "settings_restoring": "settings_verified"}
+        if transitions.get(expected["phase"]) != phase or await self.load() != expected:
+            raise RepairError("Global settings restoration phase changed")
+        updated = {**expected, "phase": phase}
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Global settings restoration phase unverified")
         return updated
 
     async def archive(self, token, *, confirmed=False):

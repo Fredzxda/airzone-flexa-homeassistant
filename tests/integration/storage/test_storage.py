@@ -25,6 +25,7 @@ from custom_components.airzone_flexa.global_recovery_record import GlobalRecover
 from custom_components.airzone_flexa.global_power_repair import GlobalPowerRepair
 from custom_components.airzone_flexa.global_journal_reconstruction import GlobalJournalReconstruction
 from custom_components.airzone_flexa.global_settings_review import GlobalSettingsReview
+from custom_components.airzone_flexa.global_settings_restoration import GlobalSettingsRestoration
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -3973,5 +3974,184 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
         self.assertEqual((await review.record.load())["phase"], "settings_approved")
         self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def global_restoration_fixture(self, *, saved_approval=False):
+        startup, bus, switch, original, review = await self.global_settings_fixture(
+            saved_approval=saved_approval)
+        preview = await review.preview()
+        if saved_approval:
+            await review.approve(preview, source="saved_approval", confirmed=True)
+        else:
+            await review.approve(preview, source="custom", settings=self.settings, confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        return startup, bus, switch, original, GlobalSettingsRestoration(startup, verify)
+
+    async def test_global_restoration_verifies_approval_without_retiring_peers(self):
+        startup, bus, switch, original, restore = await self.global_restoration_fixture(
+            saved_approval=True)
+        peers = {name: await asyncio.to_thread(store.path.read_bytes)
+                 for name, store in restore.record.inspector.stores.items()}
+        before = await restore.record.load()
+        preview = await restore.preview()
+        self.assertEqual(preview.approved, self.settings)
+        self.assertEqual(bus.words[259], 230)
+        with self.assertRaises(RepairError):
+            await restore.restore(preview)
+        self.assertEqual(await restore.record.load(), before)
+        self.assertEqual(await restore.restore(preview, confirmed=True), "global_recovery")
+        result = await restore.record.load()
+        self.assertEqual(result["phase"], "settings_verified")
+        self.assertEqual(result["settings_approval"], before["settings_approval"])
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(peers, {name: await asyncio.to_thread(store.path.read_bytes)
+                                for name, store in restore.record.inspector.stores.items()})
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "global_recovery")
+        self.assertEqual(await GlobalRecoveryRecord(startup).load(), result)
+
+    async def test_global_restoration_resume_after_partial_register_write(self):
+        startup, bus, switch, original, restore = await self.global_restoration_fixture()
+        preview = await restore.preview()
+        before = await restore.record.load()
+        write = bus.write
+        calls = []
+        async def fail_state(address, value):
+            calls.append(address)
+            if address == 256:
+                raise TransportError("Interrupted state restoration")
+            await write(address, value)
+        bus.write = fail_state
+        with self.assertRaises(RepairError):
+            await restore.restore(preview, confirmed=True)
+        self.assertEqual(calls, [259, 256])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(bus.words[256], 6)
+        paused = await restore.record.load()
+        self.assertEqual(paused["phase"], "settings_restoring")
+        self.assertEqual(paused["settings_approval"], before["settings_approval"])
+        self.assertEqual(switch.calls, [])
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        restore = GlobalSettingsRestoration(startup, verify)
+        calls = []
+        write = bus.write
+        async def track(address, value):
+            calls.append(address)
+            await write(address, value)
+        bus.write = track
+        preview = await restore.preview()
+        self.assertEqual(preview.phase, "settings_restoring")
+        await restore.restore(preview, confirmed=True)
+        self.assertEqual(calls, [256])
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual((await restore.record.load())["phase"], "settings_verified")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_restoration_storage_failure_before_and_after_registers(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"global_restore_save_{fail_at}"
+                startup, bus, switch, original, restore = await self.global_restoration_fixture()
+                preview = await restore.preview()
+                writes = []
+                def fail_save(path, *args, **kwargs):
+                    if str(path).endswith(".global_recovery"):
+                        writes.append(path)
+                        if len(writes) == fail_at:
+                            raise WriteError("Cannot persist restoration transition")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_save):
+                    with self.assertRaises(StorageError):
+                        await restore.restore(preview, confirmed=True)
+                paused = await restore.record.load()
+                self.assertEqual(paused["phase"], "settings_approved" if fail_at == 1
+                                 else "settings_restoring")
+                self.assertEqual(bus.words[259], 230 if fail_at == 1 else 220)
+                self.assertEqual(switch.calls, [])
+                words = dict(bus.words)
+                startup, bus, switch = self.strict_startup()
+                bus.words.update(words)
+                switch.entity_id = self.switch_id
+                self.assertEqual(await startup.run(), "global_recovery")
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                restore = GlobalSettingsRestoration(startup, verify)
+                calls = []
+                write = bus.write
+                async def track(address, value):
+                    calls.append(address)
+                    await write(address, value)
+                bus.write = track
+                await restore.restore(await restore.preview(), confirmed=True)
+                self.assertEqual(calls, [259, 256] if fail_at == 1 else [])
+                self.assertEqual((await restore.record.load())["phase"], "settings_verified")
+                self.assertEqual(bus.words[259], 220)
+                self.assertEqual(switch.calls, [])
+                self.assertTrue(startup.manager.suspended)
+
+    async def test_global_restoration_refuses_changed_conditions_and_peer_mid_write(self):
+        startup, bus, switch, original, restore = await self.global_restoration_fixture()
+        preview = await restore.preview()
+        bus.words[0] = 1
+        with self.assertRaises(RepairError):
+            await restore.restore(preview, confirmed=True)
+        bus.words[0] = 4
+        bus.words[258] = 290
+        with self.assertRaises(RepairError):
+            await restore.preview()
+        bus.words[258] = 300
+        switch.enabled = False
+        with self.assertRaises(RepairError):
+            await restore.restore(preview, confirmed=True)
+        switch.enabled = True
+        self.assertEqual((await restore.record.load())["phase"], "settings_approved")
+        write = bus.write
+        calls = []
+        async def change_peer(address, value):
+            calls.append(address)
+            await write(address, value)
+            if address == 259:
+                await startup.legacy.save([asdict(z) for z in self.settings])
+        bus.write = change_peer
+        with self.assertRaises(RepairError):
+            await restore.restore(await restore.preview(), confirmed=True)
+        self.assertEqual(calls, [259])
+        self.assertEqual(bus.words[256], 6)
+        self.assertEqual((await restore.record.load())["phase"], "settings_restoring")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_global_restoration_concurrent_confirmation_single_execution(self):
+        startup, bus, switch, original, restore = await self.global_restoration_fixture()
+        preview = await restore.preview()
+        calls = []
+        write = bus.write
+        async def track(address, value):
+            calls.append(address)
+            await write(address, value)
+        bus.write = track
+        results = await asyncio.gather(
+            restore.restore(preview, confirmed=True),
+            restore.restore(preview, confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        self.assertEqual(calls, [259, 256])
+        self.assertEqual((await restore.record.load())["phase"], "settings_verified")
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
