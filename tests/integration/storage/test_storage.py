@@ -1886,3 +1886,113 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         await bridge.close()
         self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
         self.assertEqual(switch.calls, [])
+
+    def native_settings_bridge(self, startup, switch):
+        async def verify_power():
+            return await switch.state() == "on"
+        return RepairsBridge(startup.inventory.hass, self.entry_id, startup,
+                             verify_settings_power=verify_power)
+
+    async def test_native_settings_conflict_custom_and_final_confirmation(self):
+        _, _, startup, bus, switch, repair = await self.conflict_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["step_id"], "zone")
+        self.assertIn("22.0", form["description_placeholders"]["checkpoint"])
+        self.assertIn("24.0", form["description_placeholders"]["legacy"])
+        self.assertIn("23.0", form["description_placeholders"]["live"])
+        self.assertEqual((await flow.async_step_zone({"source": "4"}))["step_id"], "custom")
+        invalid = await flow.async_step_custom({"target": 24.55, "enabled": True, "night": False})
+        self.assertEqual(invalid["errors"]["base"], "invalid_settings")
+        confirm = await flow.async_step_custom({"target": 24.5, "enabled": False, "night": True})
+        self.assertEqual(confirm["step_id"], "confirm")
+        self.assertIn("24.5", confirm["description_placeholders"]["settings"])
+        self.assertEqual((await flow.async_step_confirm({"confirmed": False}))["errors"]["confirmed"],
+                         "confirmation_required")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bus.words[259], 245)
+        self.assertEqual(bus.words[256], 3)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(bridge.issue_id)
+        await bridge.close()
+
+    async def test_native_settings_conflict_mixed_sources_for_two_zones(self):
+        journals = await self.provision_inventory()
+        zones = (1, 2)
+        original = (ZoneSettings(1, 180, 300, 220, 1),
+                    ZoneSettings(2, 180, 300, 210, 4))
+        store = journals.inventory.open_journals(switch_id=self.switch_id, zones=zones).checkpoints
+        checkpoint = RecoveryCheckpoint(self.controller_id, self.switch_id, 4, original)
+        await store.save(checkpoint, expected=None)
+        await journals.legacy.save([asdict(ZoneSettings(1, 180, 300, 240, 4)),
+                                    asdict(ZoneSettings(2, 180, 300, 250, 1))])
+        startup, bus, switch = self.strict_startup()
+        startup.checkpoints = startup.inventory.open_journals(
+            switch_id=self.switch_id, zones=zones).checkpoints
+        bus.words.update({9: 3, 512: 4, 513: 180, 514: 300, 515: 230})
+        self.assertEqual(await startup.run(), "conflicting_settings")
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["description_placeholders"]["zone"], "1")
+        self.assertEqual((await flow.async_step_zone({"source": "1"}))["description_placeholders"]["zone"], "2")
+        confirm = await flow.async_step_zone({"source": "2"})
+        self.assertIn("1: 22.0", confirm["description_placeholders"]["settings"])
+        self.assertIn("2: 25.0", confirm["description_placeholders"]["settings"])
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual((bus.words[259], bus.words[515]), (220, 250))
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_native_settings_preview_rejects_live_change(self):
+        _, _, startup, bus, switch, repair = await self.conflict_fixture()
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("conflicting_settings")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        await flow.async_step_zone({"source": "3"})
+        bus.words[259] = 231
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertEqual(bus.words[259], 231)
+        self.assertTrue(startup.manager.suspended)
+        self.assertIsNotNone(bridge.issue_id)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
+    async def test_native_missing_settings_repair_resumes_saved_approval(self):
+        _, startup, bus, switch, repair = await self.missing_repair_fixture()
+        preview = await repair.preview(mode=4)
+        original = bus.write
+        async def fail(address, value):
+            raise TransportError("Temporary failure")
+        bus.write = fail
+        with self.assertRaises(RepairError):
+            await repair.apply(preview.incident_id, mode=4, settings=self.settings, confirmed=True)
+        bus.write = original
+        bridge = self.native_settings_bridge(startup, switch)
+        bridge.publish("settings_damage")
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["step_id"], "resume")
+        self.assertIn("22.0", form["description_placeholders"]["settings"])
+        self.assertEqual((await flow.async_step_zone({"source": "4"}))["step_id"], "resume")
+        self.assertEqual((await flow.async_step_resume({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertIsNone(bridge.issue_id)
+        await bridge.close()
+
+    async def test_native_settings_flow_unavailable_without_verifier(self):
+        _, _, startup, bus, switch, repair = await self.conflict_fixture()
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("conflicting_settings")
+        issue = ir.async_get(bridge.hass).async_get_issue("airzone_flexa", bridge.issue_id)
+        self.assertFalse(issue.is_fixable)
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["type"], "abort")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()

@@ -344,3 +344,22 @@ power/settings journals, and manual checkpoint confirmation), automatic
 classification/publication of damaged journal states and runtime assembly
 are separate work. Other known blocked states are displayed as nonfixable
 issues for now; HA issue dismissal never changes durable protections.
+
+## Native settings selection
+
+RepairsBridge optionally receives a trusted settings power/controller verifier;
+without it settings alerts are nonfixable. The native SettingsRepairFlow
+detects the current operating mode inside an exclusive repair session,
+presents available snapshots per configured zone, excludes saved limits that
+do not match current limits, and accepts custom target (tenths of a degree),
+enabled and night state. No choice is applied before a complete final
+confirmation. Both settings engines revalidate the displayed live values
+and saved approval under exclusive ownership; unrelated state bits are
+ignored in comparisons and preserved in writes. Interrupted approved repairs
+resume their saved settings without permitting replacement selection.
+Raw journals and tokens remain server-side. The bridge routes known settings
+incidents after intermediate repairs when the trusted verifier is supplied.
+Five additional real-storage TI cover custom selection, two-zone mixed
+selection, stale live evidence, saved approval and missing trusted verifier.
+Frontend display, full runtime and classification, other legacy/switch/manual
+power flows remain separate. Existing ordinary burst reads are unchanged.

@@ -14,6 +14,9 @@ from homeassistant.helpers import issue_registry as ir
 from .incident_journal_repair import IncidentJournalRepair
 from .inventory_repair import InventoryRepair
 from .repair_settings import RepairError
+from .conflicting_settings_repair import ConflictingSettingsRepair
+from .missing_settings_repair import MissingSettingsRepair
+from .settings_repair_flow import SettingsRepairFlow
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "airzone_flexa"
@@ -21,7 +24,8 @@ DATA_REPAIRS = "airzone_flexa_repair_bridges"
 RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
          "settings_recovery_required", "inventory_repaired", "power_repaired"}
 STORAGE = {"inventory_damage", "incident_journal_damage"}
-ACTIONS = RETRY | STORAGE | {"incident_history_review"}
+SETTINGS = {"conflicting_settings", "settings_damage"}
+ACTIONS = RETRY | STORAGE | SETTINGS | {"incident_history_review"}
 KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
     "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
     "intervention_required", "settings_damage", "power_journal_damage",
@@ -36,11 +40,13 @@ class RepairsBridge:
     a newly published issue, even if HA deletes the old ID after completion.
     """
 
-    def __init__(self, hass, entry_id, startup, *, automatic=None):
+    def __init__(self, hass, entry_id, startup, *, automatic=None,
+                 verify_settings_power=None):
         self.hass = hass
         self.entry_id = entry_id
         self.startup = startup
         self.automatic = automatic
+        self.verify_settings_power = verify_settings_power
         self.status = None
         self.issue_id = None
         self.lock = asyncio.Lock()
@@ -64,10 +70,12 @@ class RepairsBridge:
             self._remove()
             self.issue_id = f"recovery_{self.entry_id}_{uuid4().hex}"
         self.status = status
+        fixable = status in ACTIONS and (status not in SETTINGS or self.verify_settings_power is not None)
+        translation = ("settings_review_unavailable" if status in SETTINGS and not fixable else status)
         ir.async_create_issue(self.hass, DOMAIN, self.issue_id,
-            is_fixable=status in ACTIONS, is_persistent=False,
+            is_fixable=fixable, is_persistent=False,
             severity=ir.IssueSeverity.ERROR,
-            translation_key=status,
+            translation_key=translation,
             data={"entry_id": self.entry_id, "status": status},
             translation_placeholders={"entry_id": self.entry_id})
 
@@ -80,6 +88,7 @@ class RepairsBridge:
         if (self.closed or self.hass.data.get(DATA_REPAIRS, {}).get(self.entry_id) is not self
                 or issue_id != self.issue_id or status != self.status
                 or status not in ACTIONS
+                or (status in SETTINGS and self.verify_settings_power is None)
                 or "startup" not in self.startup.manager.suspension_reasons):
             raise RepairError("Stale or unavailable repair")
         if self.automatic is not None and self.automatic.task is not None and not self.automatic.task.done():
@@ -94,14 +103,30 @@ class RepairsBridge:
             return IncidentJournalRepair(self.startup)
         raise RepairError("Unsupported storage repair")
 
+    def _settings_engine(self, status):
+        zones = self.startup.checkpoints.identity["zones"]
+        cls = ConflictingSettingsRepair if status == "conflicting_settings" else MissingSettingsRepair
+        return cls(self.startup, zones, self.verify_settings_power)
+
+    async def _route(self, result):
+        if result == "incident" and self.verify_settings_power is not None:
+            active = (await self.startup.incidents.snapshot())["active"]
+            if active is not None and active["reason"] == "invalid_settings":
+                return {"conflicting_settings": "conflicting_settings",
+                        "missing_settings": "settings_damage"}.get(
+                            active["evidence"].get("kind"), result)
+        return result
+
     async def preview(self, issue_id, status):
         async with self.lock:
             self.require_current(issue_id, status)
             if status in STORAGE:
                 return await self._storage_engine(status).preview()
+            if status in SETTINGS:
+                return await self._settings_engine(status).preview()
             return None
 
-    async def apply(self, issue_id, status, *, confirmed, preview=None):
+    async def apply(self, issue_id, status, *, confirmed, preview=None, settings=None):
         if confirmed is not True:
             raise RepairError("Explicit confirmation required")
         async with self.lock:
@@ -112,6 +137,12 @@ class RepairsBridge:
                 if preview is None:
                     raise RepairError("Missing evidence preview")
                 result = await self._storage_engine(status).apply(preview.token, confirmed=True)
+            elif status in SETTINGS:
+                if preview is None:
+                    raise RepairError("Missing settings preview")
+                result = await self._settings_engine(status).apply(
+                    preview.incident_id, mode=preview.mode, settings=settings,
+                    confirmed=True, expected_preview=preview)
             elif status == "incident_history_review":
                 await self._storage_engine(status).prepare_settings_review(confirmed=True)
                 result = "incident"
@@ -119,7 +150,7 @@ class RepairsBridge:
                 raise RepairError("Unsupported repair")
             # A successful intermediate operation is not a resolved recovery.
             # Publish the next issue before the old flow completes.
-            self.publish(result)
+            self.publish(await self._route(result))
             return self.issue_id != issue_id
 
     async def close(self):
@@ -205,4 +236,6 @@ async def async_create_fix_flow(hass, issue_id, data):
         bridge.require_current(issue_id, status)
     except RepairError:
         return UnavailableRepairFlow()
+    if status in SETTINGS:
+        return SettingsRepairFlow(bridge, issue_id, status)
     return RecoveryRepairFlow(bridge, issue_id, status)

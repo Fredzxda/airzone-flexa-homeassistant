@@ -19,6 +19,7 @@ class MissingSettingsPreview:
     mode: int
     settings: tuple
     corrupt: tuple[str, ...] = ()
+    approved: tuple | None = None
 
 
 class MissingSettingsRepair(SettingsRepairSession):
@@ -87,11 +88,13 @@ class MissingSettingsRepair(SettingsRepairSession):
         return all(name in original and original[name] == value
                    for name, value in current.items())
 
-    async def preview(self, *, mode):
+    async def preview(self, *, mode=None):
         """Present live candidate values; never write registers or repair files."""
         async with self._owned() as (owner, _):
             damage = await self._damage()
             incident, original_damage = await self._incident()
+            mode = await self._preview_mode(owner, mode)
+            prepared = None
             if incident is None:
                 if not damage:
                     raise RepairError("No missing or corrupt settings journal")
@@ -114,9 +117,11 @@ class MissingSettingsRepair(SettingsRepairSession):
             return MissingSettingsPreview(incident.incident_id,
                 tuple(name for name, value in original_damage.items() if value is None),
                 mode, live,
-                tuple(name for name, value in original_damage.items() if value is not None))
+                tuple(name for name, value in original_damage.items() if value is not None),
+                None if prepared is None else prepared[1])
 
-    async def apply(self, incident_id, *, mode, settings=None, confirmed=False):
+    async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
+                    expected_preview=None):
         if confirmed is not True:
             raise RepairError("Explicit user confirmation required")
         async with self._owned() as (owner, outcome):
@@ -125,6 +130,7 @@ class MissingSettingsRepair(SettingsRepairSession):
                 raise RepairError("Stale intervention")
             damage = await self._damage()
             prepared = await self.incidents.prepared_settings(incident)
+            await self._check_preview(owner, incident, mode, prepared, expected_preview)
             if prepared is None:
                 if settings is None or damage != original_damage:
                     raise RepairError("Approval or evidence missing")

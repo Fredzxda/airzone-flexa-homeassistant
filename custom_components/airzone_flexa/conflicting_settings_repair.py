@@ -107,10 +107,11 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                     approved and current[name] is None):
                 raise RepairError("Settings evidence changed")
 
-    async def preview(self, *, mode):
+    async def preview(self, *, mode=None):
         async with self._owned() as (owner, _):
             current = await self._raw()
             incident, original = await self._incident()
+            mode = await self._preview_mode(owner, mode)
             live = await self.repair.read_live(owner=owner, mode=mode)
             if incident is None:
                 original = current
@@ -130,7 +131,8 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             return SettingsConflictPreview(incident.incident_id, mode, checkpoint,
                                            legacy, live, approved, invalid)
 
-    async def apply(self, incident_id, *, mode, settings=None, confirmed=False):
+    async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
+                    expected_preview=None):
         if confirmed is not True:
             raise RepairError("Explicit user confirmation required")
         async with self._owned() as (owner, outcome):
@@ -140,6 +142,7 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                 raise RepairError("Stale intervention")
             prepared = await self.incidents.prepared_settings(incident)
             self._require_unchanged(current, original, approved=prepared is not None)
+            await self._check_preview(owner, incident, mode, prepared, expected_preview)
             if prepared is None:
                 if settings is None:
                     raise RepairError("Complete approved settings required")

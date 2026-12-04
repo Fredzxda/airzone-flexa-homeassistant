@@ -210,7 +210,49 @@
     },
     "conflicting_settings": {
       "title": "Conflicting settings snapshots",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+      "fix_flow": {
+        "step": {
+          "zone": {
+            "title": "Select settings",
+            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\\n\\n1 — Checkpoint: {checkpoint}\\n\\n2 — Restoration: {legacy}\\n\\n3 — Current Flexa: {live}\\n\\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
+            "data": {
+              "source": "Source to keep (1 to 4)"
+            }
+          },
+          "custom": {
+            "title": "Custom settings",
+            "description": "Zone {zone}: current limits {minimum} to {maximum} °C. Target must be in increments of 0.1 °C.",
+            "data": {
+              "target": "Target (°C)",
+              "enabled": "Zone enabled",
+              "night": "Night mode"
+            }
+          },
+          "confirm": {
+            "title": "Confirm restoration",
+            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nSettings will be checked before writing. No new power cut.",
+            "data": {
+              "confirmed": "I confirm these settings"
+            }
+          },
+          "resume": {
+            "title": "Resume saved approval",
+            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nResume without changing the saved approval.",
+            "data": {
+              "confirmed": "I confirm resuming"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation required.",
+          "invalid_source": "This source is unavailable.",
+          "invalid_settings": "Invalid settings.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or evidence changed. Reopen the current issue."
+        }
+      }
     },
     "legacy_recovery": {
       "title": "Previous settings restoration remains",
@@ -230,7 +272,49 @@
     },
     "settings_damage": {
       "title": "Settings journal missing or damaged",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+      "fix_flow": {
+        "step": {
+          "zone": {
+            "title": "Select settings",
+            "description": "Zone {zone} — limits {minimum} to {maximum} °C. Values: target | enabled (1/0) | night (1/0).\\n\\n1 — Checkpoint: {checkpoint}\\n\\n2 — Restoration: {legacy}\\n\\n3 — Current Flexa: {live}\\n\\n4 — Custom. A dash denotes an unavailable source or incompatible limits.",
+            "data": {
+              "source": "Source to keep (1 to 4)"
+            }
+          },
+          "custom": {
+            "title": "Custom settings",
+            "description": "Zone {zone}: current limits {minimum} to {maximum} °C. Target must be in increments of 0.1 °C.",
+            "data": {
+              "target": "Target (°C)",
+              "enabled": "Zone enabled",
+              "night": "Night mode"
+            }
+          },
+          "confirm": {
+            "title": "Confirm restoration",
+            "description": "Mode {mode} (1 cool, 3 fan, 4 heat). Selected settings by zone: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nSettings will be checked before writing. No new power cut.",
+            "data": {
+              "confirmed": "I confirm these settings"
+            }
+          },
+          "resume": {
+            "title": "Resume saved approval",
+            "description": "Mode {mode}. Previously approved settings: target | enabled (1/0) | night (1/0).\\n\\n{settings}\\n\\nResume without changing the saved approval.",
+            "data": {
+              "confirmed": "I confirm resuming"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation required.",
+          "invalid_source": "This source is unavailable.",
+          "invalid_settings": "Invalid settings.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Repair failed or evidence changed. Reopen the current issue."
+        }
+      }
     },
     "power_journal_damage": {
       "title": "Power journal missing or damaged",
@@ -243,6 +327,10 @@
     "recovering": {
       "title": "Recovery in progress",
       "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+    },
+    "settings_review_unavailable": {
+      "title": "Settings review required",
+      "description": "Recovery remains blocked. Power or controller verification is not available to the assistant."
     }
   }
 }

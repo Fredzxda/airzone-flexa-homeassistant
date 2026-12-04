@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager, nullcontext
 from .repair_settings import RepairError, SettingsRepair
 from .durable_settings_repair import DurableSettingsRepair
+from .registers import SYSTEM_MODE, MODE_MASK, ENABLED_MASK, NIGHT_MASK
 
 
 class SettingsRepairSession:
@@ -20,6 +21,30 @@ class SettingsRepairSession:
         return (marker is not None and marker["pending"] is False
                 and marker["switch_id"] == self.startup.journal.switch_id
                 and await self.verify_power() is True)
+
+    async def _preview_mode(self, owner, mode):
+        if mode is None:
+            if not await self._power_confirmed():
+                raise RepairError("Electrical safety not confirmed")
+            mode = await self.repair._read(owner, SYSTEM_MODE) & MODE_MASK
+        return mode
+
+    async def _check_preview(self, owner, incident, mode, prepared, expected):
+        if expected is None:
+            return
+        if expected.incident_id != incident.incident_id or expected.mode != mode:
+            raise RepairError("Stale settings preview")
+        approval = None if prepared is None else prepared[1]
+        if approval != expected.approved:
+            raise RepairError("Saved approval changed")
+        if prepared is None:
+            live = await self.repair.read_live(owner=owner, mode=mode)
+            shown = expected.live if hasattr(expected, "live") else expected.settings
+            def relevant(z):
+                return (z.zone, z.minimum, z.maximum, z.target,
+                        z.state & (ENABLED_MASK | NIGHT_MASK))
+            if tuple(map(relevant, live)) != tuple(map(relevant, shown)):
+                raise RepairError("Live settings changed since preview")
 
     @asynccontextmanager
     async def _owned(self):
