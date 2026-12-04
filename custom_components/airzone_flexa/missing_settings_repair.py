@@ -20,6 +20,7 @@ class MissingSettingsPreview:
     settings: tuple
     corrupt: tuple[str, ...] = ()
     approved: tuple | None = None
+    electrical_revision: int = 0
 
 
 class MissingSettingsRepair(SettingsRepairSession):
@@ -118,7 +119,8 @@ class MissingSettingsRepair(SettingsRepairSession):
                 tuple(name for name, value in original_damage.items() if value is None),
                 mode, live,
                 tuple(name for name, value in original_damage.items() if value is not None),
-                None if prepared is None else prepared[1])
+                None if prepared is None else prepared[1],
+                await self.incidents.electrical_revision())
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
                     expected_preview=None):

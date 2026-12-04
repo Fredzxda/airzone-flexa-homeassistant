@@ -84,6 +84,7 @@ class IncidentTests(unittest.IsolatedAsyncioTestCase):
         chosen = (ZoneSettings(1, 180, 300, 220, 1),)
         await store.archive(settings)
         await store.prepare_settings(settings, chosen, mode=4, zones=(1,))
+        self.assertEqual(await store.electrical_revision(), 0)
         electrical = await store.open_electrical("invalid_power", {"damage": "missing"})
         store = IncidentStore(storage, controller_id="flexa")
         self.assertEqual(await store.current_incident(), electrical)
@@ -96,6 +97,7 @@ class IncidentTests(unittest.IsolatedAsyncioTestCase):
         await store.clear(electrical, verified=True)
         self.assertEqual(await store.current_incident(), settings)
         self.assertEqual(await store.prepared_settings(settings), (4, chosen))
+        self.assertEqual(await store.electrical_revision(), 1)
         self.assertNotIn("deferred", await store.snapshot())
 
     async def test_priority_write_failure_is_atomic_and_legacy_load_unchanged(self):
@@ -109,6 +111,7 @@ class IncidentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await store.open_electrical("invalid_power", {})
         self.assertEqual(storage.data, before)
+        self.assertEqual(await store.electrical_revision(), 0)
         storage.fail = False
         electrical = await store.open_electrical("invalid_power", {})
         await store.archive(electrical)

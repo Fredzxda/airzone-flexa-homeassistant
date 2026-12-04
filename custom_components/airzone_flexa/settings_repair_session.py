@@ -34,6 +34,8 @@ class SettingsRepairSession:
             return
         if expected.incident_id != incident.incident_id or expected.mode != mode:
             raise RepairError("Stale settings preview")
+        if expected.electrical_revision != await self.incidents.electrical_revision():
+            raise RepairError("Electrical intervention changed since preview")
         approval = None if prepared is None else prepared[1]
         if approval != expected.approved:
             raise RepairError("Saved approval changed")

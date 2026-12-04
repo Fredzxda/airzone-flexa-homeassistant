@@ -24,6 +24,7 @@ class SettingsConflictPreview:
     checkpoint_switch: str | None = None
     checkpoint_historical: bool = False
     current_switch: str | None = None
+    electrical_revision: int = 0
 
 
 def _same(left, right):
@@ -139,7 +140,8 @@ class ConflictingSettingsRepair(SettingsRepairSession):
                 checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
             return SettingsConflictPreview(incident.incident_id, mode, checkpoint,
                                            legacy, live, approved, invalid,
-                                           checkpoint_switch, historical, self.power.switch_id)
+                                           checkpoint_switch, historical, self.power.switch_id,
+                                           await self.incidents.electrical_revision())
 
     async def apply(self, incident_id, *, mode, settings=None, confirmed=False,
                     expected_preview=None):

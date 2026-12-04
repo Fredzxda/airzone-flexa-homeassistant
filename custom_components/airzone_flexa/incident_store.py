@@ -36,6 +36,9 @@ class IncidentStore:
         if (type(data["version"]) is not int or data["version"] != 1
                 or data["controller_id"] != self.controller_id):
             raise ValueError("Incident storage identity or version mismatch")
+        revision = data.get("electrical_revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise ValueError("Invalid electrical revision")
         if not isinstance(data["archives"], list):
             raise ValueError("Invalid archives")
         deferred = data.get("deferred", [])
@@ -99,6 +102,10 @@ class IncidentStore:
             await self.storage.async_save(data)
             return incident
 
+    async def electrical_revision(self):
+        async with self.lock:
+            return (await self._load()).get("electrical_revision", 0)
+
     async def current_incident(self):
         async with self.lock:
             record = (await self._load())["active"]
@@ -136,6 +143,8 @@ class IncidentStore:
             incident = Intervention(reason, uuid.uuid4().hex)
             data["active"] = dict(reason=reason, incident_id=incident.incident_id,
                                   evidence=evidence)
+            # Invalidate outstanding settings previews, not durable approvals.
+            data["electrical_revision"] = data.get("electrical_revision", 0) + 1
             await self.storage.async_save(data)
             return incident
 

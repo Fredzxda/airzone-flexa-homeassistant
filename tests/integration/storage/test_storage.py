@@ -2698,3 +2698,41 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await startup.journal.pending())
         self.assertEqual((await startup.incidents.snapshot())["active"], original["active"])
         self.assertEqual(switch.calls, [True] * 4)
+
+    async def test_old_settings_preview_rejected_after_electrical_repair(self):
+        startup, original = await self.approved_settings_before_electrical_failure()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        async def verify():
+            return await switch.state() == "on"
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        old = await repair.preview(mode=4)
+        self.assertEqual(old.approved, self.settings)
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        with self.assertRaises(StorageError):
+            await startup.run()
+        bridge = self.native_power_bridge(startup)
+        bridge.publish("power_journal_damage")
+        flow = await self.make_native_flow(bridge)
+        self.assertEqual((await flow.async_step_init())["step_id"], "confirm")
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        await bridge.close()
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "incident")
+        repair = ConflictingSettingsRepair(startup, (1,), verify)
+        current = await repair.preview(mode=4)
+        self.assertEqual(current.incident_id, old.incident_id)
+        self.assertEqual(current.approved, old.approved)
+        self.assertNotEqual(current.electrical_revision, old.electrical_revision)
+        with self.assertRaises(RepairError):
+            await repair.apply(old.incident_id, mode=4, confirmed=True,
+                               expected_preview=old)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual((await startup.incidents.snapshot())["repairs"],
+                         original["repairs"])
+        self.assertEqual(await repair.apply(current.incident_id, mode=4,
+                         confirmed=True, expected_preview=current), "degraded")
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
