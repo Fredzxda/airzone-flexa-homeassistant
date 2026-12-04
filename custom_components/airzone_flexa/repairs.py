@@ -17,6 +17,8 @@ from .repair_settings import RepairError
 from .conflicting_settings_repair import ConflictingSettingsRepair
 from .missing_settings_repair import MissingSettingsRepair
 from .settings_repair_flow import SettingsRepairFlow
+from .power_journal_repair import PowerJournalRepair
+from .power_repair_flow import PowerRepairFlow
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "airzone_flexa"
@@ -25,7 +27,8 @@ RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
          "settings_recovery_required", "inventory_repaired", "power_repaired"}
 STORAGE = {"inventory_damage", "incident_journal_damage"}
 SETTINGS = {"conflicting_settings", "settings_damage"}
-ACTIONS = RETRY | STORAGE | SETTINGS | {"incident_history_review"}
+POWER = {"power_journal_damage"}
+ACTIONS = RETRY | STORAGE | SETTINGS | POWER | {"incident_history_review"}
 KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
     "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
     "intervention_required", "settings_damage", "power_journal_damage",
@@ -41,12 +44,13 @@ class RepairsBridge:
     """
 
     def __init__(self, hass, entry_id, startup, *, automatic=None,
-                 verify_settings_power=None):
+                 verify_settings_power=None, verify_power_controller=None):
         self.hass = hass
         self.entry_id = entry_id
         self.startup = startup
         self.automatic = automatic
         self.verify_settings_power = verify_settings_power
+        self.verify_power_controller = verify_power_controller
         self.status = None
         self.issue_id = None
         self.lock = asyncio.Lock()
@@ -70,8 +74,14 @@ class RepairsBridge:
             self._remove()
             self.issue_id = f"recovery_{self.entry_id}_{uuid4().hex}"
         self.status = status
-        fixable = status in ACTIONS and (status not in SETTINGS or self.verify_settings_power is not None)
-        translation = ("settings_review_unavailable" if status in SETTINGS and not fixable else status)
+        fixable = (status in ACTIONS
+                   and (status not in SETTINGS or self.verify_settings_power is not None)
+                   and (status not in POWER or self.verify_power_controller is not None))
+        translation = status
+        if not fixable and status in SETTINGS:
+            translation = "settings_review_unavailable"
+        elif not fixable and status in POWER:
+            translation = "power_review_unavailable"
         ir.async_create_issue(self.hass, DOMAIN, self.issue_id,
             is_fixable=fixable, is_persistent=False,
             severity=ir.IssueSeverity.ERROR,
@@ -89,6 +99,7 @@ class RepairsBridge:
                 or issue_id != self.issue_id or status != self.status
                 or status not in ACTIONS
                 or (status in SETTINGS and self.verify_settings_power is None)
+                or (status in POWER and self.verify_power_controller is None)
                 or "startup" not in self.startup.manager.suspension_reasons):
             raise RepairError("Stale or unavailable repair")
         if self.automatic is not None and self.automatic.task is not None and not self.automatic.task.done():
@@ -108,10 +119,17 @@ class RepairsBridge:
         cls = ConflictingSettingsRepair if status == "conflicting_settings" else MissingSettingsRepair
         return cls(self.startup, zones, self.verify_settings_power)
 
+    def _power_engine(self):
+        return PowerJournalRepair(self.startup, self.startup.checkpoints.identity["zones"],
+                                  self.verify_power_controller)
+
     async def _route(self, result):
-        if result == "incident" and self.verify_settings_power is not None:
+        if result == "incident":
             active = (await self.startup.incidents.snapshot())["active"]
-            if active is not None and active["reason"] == "invalid_settings":
+            if active is not None and active["reason"] == "invalid_power" and self.verify_power_controller is not None:
+                return "power_journal_damage"
+            if (active is not None and active["reason"] == "invalid_settings"
+                    and self.verify_settings_power is not None):
                 return {"conflicting_settings": "conflicting_settings",
                         "missing_settings": "settings_damage"}.get(
                             active["evidence"].get("kind"), result)
@@ -124,6 +142,8 @@ class RepairsBridge:
                 return await self._storage_engine(status).preview()
             if status in SETTINGS:
                 return await self._settings_engine(status).preview()
+            if status in POWER:
+                return await self._power_engine().preview(inspect_live=True)
             return None
 
     async def apply(self, issue_id, status, *, confirmed, preview=None, settings=None):
@@ -143,6 +163,12 @@ class RepairsBridge:
                 result = await self._settings_engine(status).apply(
                     preview.incident_id, mode=preview.mode, settings=settings,
                     confirmed=True, expected_preview=preview)
+            elif status in POWER:
+                if preview is None:
+                    raise RepairError("Missing electrical preview")
+                result = await self._power_engine().apply(preview.incident_id,
+                    confirmed=True, approved_switch=preview.switch_id,
+                    expected_preview=preview)
             elif status == "incident_history_review":
                 await self._storage_engine(status).prepare_settings_review(confirmed=True)
                 result = "incident"
@@ -238,4 +264,6 @@ async def async_create_fix_flow(hass, issue_id, data):
         return UnavailableRepairFlow()
     if status in SETTINGS:
         return SettingsRepairFlow(bridge, issue_id, status)
+    if status in POWER:
+        return PowerRepairFlow(bridge, issue_id, status)
     return RecoveryRepairFlow(bridge, issue_id, status)

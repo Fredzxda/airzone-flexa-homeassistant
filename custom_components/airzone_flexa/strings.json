@@ -318,7 +318,28 @@
     },
     "power_journal_damage": {
       "title": "Power journal missing or damaged",
-      "description": "Recovery protections remain active. This issue does not clear persisted recovery obligations."
+      "fix_flow": {
+        "step": {
+          "check": {
+            "title": "Check power and Flexa",
+            "description": "Journal: {damage} (missing or corrupt).\n\nSwitch: {switch} — {state} (manual = no switch configured, unknown = unconfirmed).\n\nController confirmed: {controller}. Configured thermostats: {configured}. Present: {present}. Mode: {mode} (0 stop, 1 cool, 3 fan, 4 heat).\n\nObligations: checkpoint {checkpoint}, restoration {legacy}. 1 = yes, 0 = no, ? = unverified or inaccessible.\n\nReconstruction is not authorized. Restore power independently of Home Assistant if necessary and check thermostats and journals. Submit this page to repeat the read-only diagnosis."
+          },
+          "confirm": {
+            "title": "Rebuild power journal",
+            "description": "Journal: {damage} (missing or corrupt).\n\nSwitch: {switch} — {state} (manual = no switch configured, unknown = unconfirmed).\n\nController confirmed: {controller}. Configured thermostats: {configured}. Present: {present}. Mode: {mode} (0 stop, 1 cool, 3 fan, 4 heat).\n\nObligations: checkpoint {checkpoint}, restoration {legacy}. 1 = yes, 0 = no, ? = unverified or inaccessible.\n\nConfirm that physical power has been restored and that the listed switch (if any) is correct. No electrical command or Modbus write. Settings obligations remain. If a switch is configured, new power cuts remain prohibited until requalified.",
+            "data": {
+              "confirmed": "I confirm power and reconstruction"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation is required.",
+          "still_blocked": "Recovery remains blocked."
+        },
+        "abort": {
+          "unavailable": "Diagnosis changed or repair failed. Reopen the current issue."
+        }
+      }
     },
     "waiting_retry": {
       "title": "Waiting for automatic recovery",
@@ -331,6 +352,10 @@
     "settings_review_unavailable": {
       "title": "Settings review required",
       "description": "Recovery remains blocked. Power or controller verification is not available to the assistant."
+    },
+    "power_review_unavailable": {
+      "title": "Power journal requires review",
+      "description": "Reconstruction remains blocked: controller identity verification is unavailable to the assistant."
     }
   }
 }

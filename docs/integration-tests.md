@@ -363,3 +363,26 @@ Five additional real-storage TI cover custom selection, two-zone mixed
 selection, stale live evidence, saved approval and missing trusted verifier.
 Frontend display, full runtime and classification, other legacy/switch/manual
 power flows remain separate. Existing ordinary burst reads are unchanged.
+
+## Native electrical journal repair
+
+RepairsBridge optionally receives a trusted controller-identity verifier
+with the exclusive repair owner. Without it electrical journal alerts are
+nonfixable. PowerRepairFlow obtains on-demand diagnostics inside the
+existing repair session: switch identity/state, controller confirmation,
+configured and present zones, operating mode, surviving settings obligations.
+No probes when a configured switch reports OFF/unknown. An unavailable
+setting journal is unknown, not empty; the native path requires readable
+settings peers (combined damage remains separate work). An incomplete
+diagnosis only offers a fresh read-only check, never a confirmation.
+The final approval is bound to the displayed diagnostics, including a
+digest of both settings snapshots, and revalidated under exclusive
+ownership. Existing electrical reconstruction then performs its archival
+and verification steps without switch commands or Modbus writes.
+A configured switch stays incoherent until fresh supervision requalifies
+it; the next startup/recovery issue is published separately. Without a
+switch, explicit physical power confirmation is still required. Mode zero
+is supported here without changing mode. Six real-storage TI cover
+preservation, blocked diagnostics/refresh, stale evidence, missing peers,
+no switch in stop mode and verifier gating/routing. Runtime and actual
+frontend remain to be integrated; no changes to normal burst reads.

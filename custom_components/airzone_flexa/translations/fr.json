@@ -318,7 +318,28 @@
     },
     "power_journal_damage": {
       "title": "Journal électrique manquant ou endommagé",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+      "fix_flow": {
+        "step": {
+          "check": {
+            "title": "Vérifier l'alimentation et la Flexa",
+            "description": "Journal : {damage} (missing = absent, corrupt = corrompu).\n\nSwitch : {switch} — {state} (on = marche, off = arrêt, manual = sans switch, unknown = inconnu).\n\nContrôleur confirmé : {controller}. Thermostats configurés : {configured}. Présents : {present}. Mode : {mode} (0 arrêt, 1 froid, 3 ventilation, 4 chaud).\n\nObligations : réinitialisation {checkpoint}, restauration {legacy}. 1 = oui, 0 = non, ? = non vérifié ou inaccessible.\n\nLa reconstruction n'est pas autorisée. Rétablissez l'alimentation indépendamment de Home Assistant si nécessaire et vérifiez les thermostats et les journaux. Validez cette page pour refaire le diagnostic, sans commande électrique."
+          },
+          "confirm": {
+            "title": "Reconstruire le journal électrique",
+            "description": "Journal : {damage} (missing = absent, corrupt = corrompu).\n\nSwitch : {switch} — {state} (on = marche, off = arrêt, manual = sans switch, unknown = inconnu).\n\nContrôleur confirmé : {controller}. Thermostats configurés : {configured}. Présents : {present}. Mode : {mode} (0 arrêt, 1 froid, 3 ventilation, 4 chaud).\n\nObligations : réinitialisation {checkpoint}, restauration {legacy}. 1 = oui, 0 = non, ? = non vérifié ou inaccessible.\n\nConfirmez que l'alimentation a été rétablie physiquement et que le switch indiqué (s'il existe) est le bon. Aucune commande électrique ni écriture Modbus. Les obligations de restauration sont conservées. Si un switch est configuré, les nouvelles coupures resteront interdites jusqu'à sa requalification.",
+            "data": {
+              "confirmed": "Je confirme l'alimentation et la reconstruction"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Une confirmation explicite est nécessaire.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "Le diagnostic a changé ou la réparation a échoué. Ouvrez à nouveau l'alerte actuelle."
+        }
+      }
     },
     "waiting_retry": {
       "title": "En attente de reprise automatique",
@@ -331,6 +352,10 @@
     "settings_review_unavailable": {
       "title": "Paramètres à vérifier",
       "description": "La récupération reste bloquée. La vérification de l'alimentation ou du contrôleur n'est pas disponible pour l'assistant."
+    },
+    "power_review_unavailable": {
+      "title": "Journal électrique à vérifier",
+      "description": "La reconstruction reste bloquée : la vérification de l'identité du contrôleur n'est pas disponible pour l'assistant."
     }
   }
 }

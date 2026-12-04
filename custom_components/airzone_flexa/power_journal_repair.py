@@ -4,12 +4,36 @@ No electrical commands are issued. The user restores power independently.
 The trusted runtime verifies controller identity; all mutations are serialized.
 """
 import base64
+import hashlib
+import json
 from dataclasses import dataclass
 
 from .settings_repair_session import SettingsRepairSession
 from .repair_settings import RepairError
-from .verified_store import CorruptJournalError, MissingJournalError
-from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK
+from .verified_store import CorruptJournalError, MissingJournalError, StorageError
+from .registers import ZONE_PRESENCE, SYSTEM_MODE, MODE_MASK, present_zones
+
+
+@dataclass(frozen=True)
+class PowerDiagnostics:
+    switch_state: str
+    controller_confirmed: bool
+    configured_zones: tuple[int, ...]
+    present_zones: tuple[int, ...] | None
+    mode: int | None
+    checkpoint_present: bool | None
+    legacy_present: bool | None
+    obligations_digest: str
+
+    @property
+    def ready(self):
+        return (self.switch_state in ("on", "manual")
+                and self.controller_confirmed
+                and self.present_zones is not None
+                and set(self.configured_zones) <= set(self.present_zones)
+                and self.mode in (0, 1, 3, 4)
+                and self.checkpoint_present is not None
+                and self.legacy_present is not None)
 
 
 @dataclass(frozen=True)
@@ -19,6 +43,7 @@ class PowerJournalPreview:
     damage: str
     switch_state: str
     archived: bool
+    diagnostics: PowerDiagnostics | None = None
 
 
 class PowerJournalRepair(SettingsRepairSession):
@@ -108,8 +133,50 @@ class PowerJournalRepair(SettingsRepairSession):
         if await self._switch_state() not in ("on", "manual"):
             raise RepairError("Electrical state changed")
 
-    async def preview(self):
-        async with self._owned():
+    async def _diagnose(self, owner):
+        """One on-demand, read-only observation under exclusive ownership."""
+        if owner is not self.manager.repair_owner:
+            raise RepairError("Exclusive repair authorization required")
+        state = await self._switch_state()
+        state = state if state in ("on", "off", "manual") else "unknown"
+        controller = False
+        present = mode = None
+        if state in ("on", "manual"):
+            controller = await self.verify_controller(owner) is True
+            if controller:
+                try:
+                    present = present_zones(await self.repair._read(owner, ZONE_PRESENCE))
+                except RepairError:
+                    pass
+                try:
+                    mode = await self.repair._read(owner, SYSTEM_MODE) & MODE_MASK
+                except RepairError:
+                    pass
+            current = await self._switch_state()
+            current = current if current in ("on", "off", "manual") else "unknown"
+            if current != state:
+                state, controller, present, mode = current, False, None, None
+        # A missing/unreadable settings peer is unknown, never empty. This UI
+        # path requires both to be readable; do not infer or retire obligations.
+        evidence = {}
+        flags = []
+        for name, load in (("checkpoint", self.startup.checkpoints.raw_checkpoint),
+                           ("legacy", self.startup.legacy.load)):
+            try:
+                payload = await load()
+            except (StorageError, ValueError, KeyError, TypeError):
+                evidence[name] = {"unreadable": True}
+                flags.append(None)
+            else:
+                evidence[name] = {"payload": payload}
+                flags.append(payload is not None)
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        return PowerDiagnostics(state, controller, self.repair.zones,
+            present, mode, *flags, digest)
+
+    async def preview(self, *, inspect_live=False):
+        async with self._owned() as (owner, _):
             await self.startup.inventory.validate_manifest()
             damage = await self._damage()
             incident, original, archived = await self._incident()
@@ -122,10 +189,13 @@ class PowerJournalRepair(SettingsRepairSession):
                 original = damage
             elif damage != original and not (damage is None and archived):
                 raise RepairError("Electrical evidence changed")
+            diagnostics = await self._diagnose(owner) if inspect_live else None
             return PowerJournalPreview(incident.incident_id, self.journal.switch_id,
-                                       original["kind"], await self._switch_state(), archived)
+                original["kind"], diagnostics.switch_state if diagnostics is not None
+                else await self._switch_state(), archived, diagnostics)
 
-    async def apply(self, incident_id, *, confirmed=False, approved_switch=None):
+    async def apply(self, incident_id, *, confirmed=False, approved_switch=None,
+                    expected_preview=None):
         """Confirm physical restoration and reconstruct only approved evidence."""
         if confirmed is not True or approved_switch != self.journal.switch_id:
             raise RepairError("Explicit power and switch identity confirmation required")
@@ -137,6 +207,15 @@ class PowerJournalRepair(SettingsRepairSession):
             damage = await self._damage()
             if damage != original and not (damage is None and archived):
                 raise RepairError("Electrical evidence changed")
+            if expected_preview is not None:
+                if (expected_preview.incident_id != incident.incident_id
+                        or expected_preview.switch_id != self.journal.switch_id
+                        or expected_preview.damage != original["kind"]
+                        or expected_preview.archived != archived
+                        or expected_preview.diagnostics is None
+                        or not expected_preview.diagnostics.ready
+                        or await self._diagnose(owner) != expected_preview.diagnostics):
+                    raise RepairError("Electrical preview changed or incomplete")
             await self._verify_live(owner)
             await self.incidents.archive(incident)
             if await self._incident(incident_id) != (incident, original, True):
