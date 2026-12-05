@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from .global_obligation_retirement import GlobalObligationRetirement
 from .global_journal_reconstruction import _same_payload
-from .global_recovery_record import PEER_REPAIR_PHASES
+from .global_recovery_record import PEER_REPAIR_PHASES, DAMAGE_PEERS, active_peer_preimages
 from .global_recovery_diagnosis import GlobalRecoveryDiagnosis, diagnosis_token
 from .repair_settings import RepairError
 
@@ -26,6 +26,7 @@ class LatePeerPreview:
     roll_forward: bool = False
     settings_revision: int = 0
     safety_revision: int = 0
+    damage_revision: int = 0
 
 
 class GlobalLatePeerRepair(GlobalObligationRetirement):
@@ -55,9 +56,9 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
         return {name: (value,) for name, value in baseline.items()}
 
     def _actions(self, record, diagnosis, choices, *, roll_forward=False,
-                 ignore_safety=()):
+                 ignore_safety=(), ignore_damage=()):
         active = record.get("peer_repair")
-        original = {} if active is None else {j["name"]: j for j in active["evidence"]}
+        original = {} if active is None else active_peer_preimages(active)
         actions = []
         advance = () if active is None else active.get("advance", ())
         for observed in diagnosis.journals:
@@ -65,6 +66,10 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
             if name in ignore_safety:
                 if name not in ("inventory", "power"):
                     raise RepairError("Invalid safety repair scope")
+                continue
+            if name in ignore_damage:
+                if name not in DAMAGE_PEERS:
+                    raise RepairError("Invalid additional damage scope")
                 continue
             store = self.record.inspector.stores[name]
             allowed = choices[name]
@@ -154,7 +159,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
             record["phase"], len(record.get("peer_repair_history", [])), diagnosis.token,
             "peer_repair" in record, actions, physical, roll_forward,
             record.get("settings_revision", 0),
-            len(record.get("peer_repair", {}).get("safety_repairs", [])))
+            len(record.get("peer_repair", {}).get("safety_repairs", [])),
+            len(record.get("peer_repair", {}).get("damage_revisions", [])))
 
     async def preview(self, *, roll_forward=False):
         async with self._owned() as (owner, _):
@@ -210,6 +216,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
             damaged = {j["name"] for j in record["peer_repair"]["evidence"]
                        if j["status"] in ("missing", "malformed")}
             damaged.update(record["peer_repair"].get("advance", []))
+            for revision in record["peer_repair"].get("damage_revisions", []):
+                damaged.update(revision["names"])
             await self.record.finish_peer_repair(record,
                 {j.name: j.digest for j in diagnosis.journals if j.name in damaged})
             guard = None if self.startup.power is None else self.startup.power.switch_health

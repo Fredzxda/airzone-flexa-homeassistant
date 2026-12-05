@@ -32,6 +32,18 @@ def capture_evidence(diagnosis):
              base64.b64encode(j.raw).decode("ascii")} for j in diagnosis.journals]
 
 
+DAMAGE_PEERS = ("checkpoint", "restoration", "incidents")
+
+
+def active_peer_preimages(active):
+    """Overlay only explicitly revised damage; preserve the original archive."""
+    original = {j["name"]: j for j in active["evidence"]}
+    for revision in active.get("damage_revisions", []):
+        original.update({j["name"]: j for j in revision["evidence"]
+                         if j["name"] in revision["names"]})
+    return original
+
+
 def latest_readable_peer(record, name):
     """Last readable archived observation, including superseded evidence."""
     for snapshot in (record, *reversed(record.get("evidence_history", []))):
@@ -86,7 +98,7 @@ class GlobalRecoveryRecord:
             completed = entry is not active
             fields = {"phase", "token", "evidence"}
             if not isinstance(entry, dict) or set(entry) - {
-                    "advance", "safety_repairs", "safety_repair"} != (
+                    "advance", "safety_repairs", "safety_repair", "damage_revisions"} != (
                     fields | {"results"} if completed else fields):
                 raise ValueError("Invalid peer repair evidence")
             if entry["phase"] not in PEER_REPAIR_PHASES or (
@@ -109,9 +121,37 @@ class GlobalRecoveryRecord:
                         or any(j["status"] != "readable" for j in entry["evidence"]
                                if j["name"] in advance)):
                     raise ValueError("Invalid retirement continuation intent")
+            revisions = entry.get("damage_revisions", [])
+            if not isinstance(revisions, list) or len(revisions) > MAX_EVIDENCE_REVISIONS:
+                raise ValueError("Invalid active damage history")
+            effective = {j["name"]: j for j in entry["evidence"]}
+            revised_names = set()
+            for revision in revisions:
+                if not isinstance(revision, dict) or set(revision) != {"token", "evidence", "names"}:
+                    raise ValueError("Invalid active damage revision")
+                self._validate_snapshot({"version": 1, "recovery_id": current["recovery_id"],
+                    "phase": "archived", "scope": current["scope"],
+                    "token": revision["token"], "evidence": revision["evidence"]})
+                names = revision["names"]
+                if (not isinstance(names, list) or not names
+                        or names != [name for name in DAMAGE_PEERS if name in names]):
+                    raise ValueError("Invalid active damage selection")
+                for j in revision["evidence"]:
+                    if j["name"] not in names:
+                        continue
+                    if (j["status"] not in ("missing", "malformed")
+                            or (j["status"], j["digest"]) ==
+                            (effective[j["name"]]["status"], effective[j["name"]]["digest"])):
+                        raise ValueError("Unchanged or invalid active damage revision")
+                    effective[j["name"]] = j
+                revised_names.update(names)
+                total += sum(len(base64.b64decode(j["bytes"], validate=True))
+                             for j in revision["evidence"] if j["bytes"] is not None)
+                if total > MAX_INLINE_ARCHIVE_BYTES:
+                    raise ValueError("Cumulative archive size exceeded")
             if completed:
                 results = entry["results"]
-                if (not isinstance(results, dict) or set(results) != damaged | set(advance)
+                if (not isinstance(results, dict) or set(results) != damaged | set(advance) | revised_names
                         or any(not isinstance(d, str) or len(d) != 64
                                or any(c not in "0123456789abcdef" for c in d)
                                for d in results.values())):
@@ -444,6 +484,29 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load(allow_peer_repair=True) != updated:
             raise StorageError("Peer repair intent unverified")
+        return updated
+
+    async def revise_active_damage(self, expected, diagnosis, names):
+        """Extend the active plan, never replace its original evidence."""
+        active = expected.get("peer_repair")
+        if (not isinstance(active, dict) or "safety_repair" in active
+                or diagnosis.token is None
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active damage revision changed")
+        revision = {"token": diagnosis.token, "names": list(names),
+                    "evidence": capture_evidence(diagnosis)}
+        updated = {**expected, "peer_repair": {**active, "damage_revisions":
+                   [*active.get("damage_revisions", []), revision]}}
+        if "settings_approval" in updated:
+            updated["settings_revision"] = expected.get("settings_revision", 0) + 1
+            updated["settings_history"] = expected.get("settings_history", [])
+        try:
+            self._validate(updated)
+        except ValueError as err:
+            raise RepairError("Active damage archive bounds or format exceeded") from err
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Active damage revision unverified")
         return updated
 
     async def begin_safety_repair(self, expected, diagnosis, names):

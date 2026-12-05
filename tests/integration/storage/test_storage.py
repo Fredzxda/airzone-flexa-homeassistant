@@ -33,6 +33,7 @@ from custom_components.airzone_flexa.global_retirement_recheck import GlobalReti
 from custom_components.airzone_flexa.global_late_peer_repair import GlobalLatePeerRepair
 from custom_components.airzone_flexa.global_active_peer_settings import GlobalActivePeerSettings
 from custom_components.airzone_flexa.global_active_safety_repair import GlobalActiveSafetyRepair
+from custom_components.airzone_flexa.global_active_damage_revision import GlobalActiveDamageRevision
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -5365,5 +5366,133 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RepairError):
             await safety.safety_preview()
         self.assertEqual(await safety.record.load(allow_peer_repair=True), before)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_damage_revision_restores_incident_receipt_after_settings_recheck(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        incidents = await startup.incidents.snapshot()
+        bus.words[259] = 231
+        await engine.approve_settings(await engine.settings_preview(), source="resume", confirmed=True)
+        pending = await engine.record.load(allow_peer_repair=True)
+        old_preview = await engine.settings_preview()
+        await asyncio.to_thread(startup.incidents.storage.path.unlink)
+        await asyncio.to_thread(startup.legacy.store.path.write_bytes, b'{')
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        damage = GlobalActiveDamageRevision(startup, verify)
+        preview = await damage.damage_preview()
+        self.assertEqual(preview.names, ("restoration", "incidents"))
+        with self.assertRaises(RepairError):
+            await damage.revise_damage(preview)
+        await damage.revise_damage(preview, confirmed=True)
+        revised = await engine.record.load(allow_peer_repair=True)
+        self.assertEqual(revised["peer_repair"]["evidence"], pending["peer_repair"]["evidence"])
+        self.assertEqual(revised["settings_approval"], pending["settings_approval"])
+        self.assertTrue(revised["peer_settings_recheck"])
+        self.assertFalse(startup.incidents.storage.path.exists())
+        self.assertEqual(bus.words[259], 231)
+        with self.assertRaises(RepairError):
+            await engine.restore_settings(old_preview, confirmed=True)
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertIsNone(await startup.legacy.load())
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(set(result["peer_repair_history"][0]["results"]),
+                         {"incidents", "restoration", "checkpoint"})
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_damage_revision_combines_safety_loss_and_restart(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        incidents = await startup.incidents.snapshot()
+        bus.words[259] = 231
+        await engine.approve_settings(await engine.settings_preview(), source="resume", confirmed=True)
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        await asyncio.to_thread(startup.incidents.storage.path.write_bytes, b'{')
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        damage = GlobalActiveDamageRevision(startup, verify)
+        preview = await damage.damage_preview()
+        self.assertEqual(preview.names, ("incidents",))
+        self.assertEqual(preview.safety_damage, ("power",))
+        await damage.revise_damage(preview, confirmed=True)
+        persisted = await damage.record.load(allow_peer_repair=True)
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        safety = GlobalActiveSafetyRepair(startup, verify)
+        self.assertEqual(await safety.record.load(allow_peer_repair=True), persisted)
+        await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        engine = GlobalActivePeerSettings(startup, verify)
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertEqual(len(result["peer_repair_history"][0]["damage_revisions"]), 1)
+        self.assertEqual(len(result["peer_repair_history"][0]["safety_repairs"]), 1)
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_damage_revision_atomic_failure_and_repeated_corruption(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        incidents = await startup.incidents.snapshot()
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        damage = GlobalActiveDamageRevision(startup, verify)
+        await asyncio.to_thread(startup.checkpoints.store.path.write_bytes, b'{')
+        preview = await damage.damage_preview()
+        self.assertEqual(preview.names, ("checkpoint",))
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist damage revision")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await damage.revise_damage(preview, confirmed=True)
+        self.assertEqual(await damage.record.load(allow_peer_repair=True), before)
+        results = await asyncio.gather(damage.revise_damage(preview, confirmed=True),
+            damage.revise_damage(preview, confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        first = await damage.record.load(allow_peer_repair=True)
+        await asyncio.to_thread(startup.checkpoints.store.path.write_bytes, b'broken')
+        with self.assertRaises(RepairError):
+            await damage.revise_damage(preview, confirmed=True)
+        await damage.revise_damage(await damage.damage_preview(), confirmed=True)
+        second = await damage.record.load(allow_peer_repair=True)
+        self.assertEqual(second["peer_repair"]["damage_revisions"][0],
+                         first["peer_repair"]["damage_revisions"][0])
+        self.assertEqual(len(second["peer_repair"]["damage_revisions"]), 2)
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+
+    async def test_active_damage_revision_refuses_unrelated_readable_divergence(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        damage = GlobalActiveDamageRevision(startup, verify)
+        await asyncio.to_thread(startup.incidents.storage.path.unlink)
+        preview = await damage.damage_preview()
+        await startup.legacy.save([asdict(z) for z in self.settings])
+        with self.assertRaises(RepairError):
+            await damage.revise_damage(preview, confirmed=True)
+        self.assertEqual(await damage.record.load(allow_peer_repair=True), before)
+        self.assertFalse(startup.incidents.storage.path.exists())
+        self.assertEqual(bus.words[259], 220)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
