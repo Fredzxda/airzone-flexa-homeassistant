@@ -108,6 +108,17 @@ class GlobalJournalReconstruction(GlobalPowerRepair):
             else:
                 if _same_payload(payload, targets[name]):
                     return "done"
+        # A previously preserved readable peer may have been reconstructed
+        # through a separately archived, explicitly confirmed late repair.
+        if name not in targets and observed.raw is not None:
+            for receipt in reversed(record.get("peer_repair_history", [])):
+                if name in receipt["results"]:
+                    if (observed.digest == receipt["results"][name]
+                            and _same_payload(store._decode(observed.raw),
+                                store._decode(base64.b64decode(evidence[name]["bytes"],
+                                                               validate=True)))):
+                        return "preserve"
+                    break
         raise RepairError("Journal changed outside reconstruction: " + name)
 
     async def _observe_locked(self, name, store):

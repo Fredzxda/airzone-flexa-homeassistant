@@ -32,6 +32,7 @@ class GlobalSettingsPreview:
     previous: SettingsCandidate | None
     unresolved: tuple[str, ...]
     history_review: bool
+    peer_revision: int = 0
 
     @property
     def preferred(self):
@@ -116,7 +117,8 @@ class GlobalSettingsReview(GlobalJournalReconstruction):
             raise RepairError("Global recovery evidence changed")
         return record, GlobalSettingsPreview(record["recovery_id"], record["token"],
             physical.mode, live, tuple(candidates), previous,
-            tuple(r["incident_id"] for r in records), data.get("history_loss_review") is not None)
+            tuple(r["incident_id"] for r in records), data.get("history_loss_review") is not None,
+            len(record.get("peer_repair_history", [])))
 
     async def preview(self):
         async with self._owned() as (owner, _):

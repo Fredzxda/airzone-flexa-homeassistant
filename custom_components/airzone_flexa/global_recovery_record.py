@@ -21,6 +21,9 @@ from .verified_store import StorageError
 # Larger evidence needs a separate streaming archival implementation.
 MAX_INLINE_ARCHIVE_BYTES = 8 * 1024 * 1024
 MAX_EVIDENCE_REVISIONS = 64
+PEER_REPAIR_PHASES = ("reconstructed", "settings_approved", "settings_restoring",
+                      "settings_verified", "retiring", "obligations_reconciled",
+                      "retirement_rechecking")
 
 
 def capture_evidence(diagnosis):
@@ -50,7 +53,8 @@ class GlobalRecoveryRecord:
         history = data.get("evidence_history", [])
         if not isinstance(history, list) or len(history) > MAX_EVIDENCE_REVISIONS:
             raise ValueError("Invalid global evidence history")
-        current = {key: value for key, value in data.items() if key != "evidence_history"}
+        current = {key: value for key, value in data.items()
+                   if key not in ("evidence_history", "peer_repair", "peer_repair_history")}
         self._validate_snapshot(current)
         total = 0
         for snapshot in [*history, current]:
@@ -65,6 +69,39 @@ class GlobalRecoveryRecord:
                     raise ValueError("Historical zone scope mismatch")
             total += sum(len(base64.b64decode(j["bytes"], validate=True))
                          for j in snapshot["evidence"] if j["bytes"] is not None)
+            if total > MAX_INLINE_ARCHIVE_BYTES:
+                raise ValueError("Cumulative archive size exceeded")
+        repairs = data.get("peer_repair_history", [])
+        if not isinstance(repairs, list) or len(repairs) > MAX_EVIDENCE_REVISIONS:
+            raise ValueError("Invalid peer repair history")
+        active = data.get("peer_repair")
+        if "peer_repair" in data and active is None:
+            raise ValueError("Invalid active peer repair")
+        for entry in [*repairs, *([] if active is None else [active])]:
+            completed = entry is not active
+            fields = {"phase", "token", "evidence"}
+            if not isinstance(entry, dict) or set(entry) != (
+                    fields | {"results"} if completed else fields):
+                raise ValueError("Invalid peer repair evidence")
+            if entry["phase"] not in PEER_REPAIR_PHASES or (
+                    not completed and entry["phase"] != current["phase"]):
+                raise ValueError("Invalid peer repair phase")
+            self._validate_snapshot({"version": 1, "recovery_id": current["recovery_id"],
+                "phase": "archived", "scope": current["scope"],
+                "token": entry["token"], "evidence": entry["evidence"]})
+            damaged = {j["name"] for j in entry["evidence"]
+                       if j["status"] in ("missing", "malformed")}
+            if not damaged:
+                raise ValueError("Missing peer damage")
+            if completed:
+                results = entry["results"]
+                if (not isinstance(results, dict) or set(results) != damaged
+                        or any(not isinstance(d, str) or len(d) != 64
+                               or any(c not in "0123456789abcdef" for c in d)
+                               for d in results.values())):
+                    raise ValueError("Invalid peer repair result")
+            total += sum(len(base64.b64decode(j["bytes"], validate=True))
+                         for j in entry["evidence"] if j["bytes"] is not None)
             if total > MAX_INLINE_ARCHIVE_BYTES:
                 raise ValueError("Cumulative archive size exceeded")
         return data
@@ -203,15 +240,18 @@ class GlobalRecoveryRecord:
                 or (approval["reapproved"] and approval["previous_incident"] is None)):
             raise ValueError("Invalid global approval provenance")
 
-    async def load(self):
+    async def load(self, *, allow_peer_repair=False):
         """Read a fresh disk snapshot; absent means no independent record yet."""
         data = await self.store.async_load()
         if data is None:
             return None
         try:
-            return self._validate(data)
+            self._validate(data)
         except (ValueError, KeyError, TypeError, AttributeError) as err:
             raise StorageError("Invalid global recovery record") from err
+        if "peer_repair" in data and not allow_peer_repair:
+            raise RepairError("Complete the active global peer repair first")
+        return data
 
     async def save_power_confirmation(self, expected, proof):
         """Internal CAS; caller holds startup/power locks and verified hardware."""
@@ -339,6 +379,40 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global retirement phase unverified")
+        return updated
+
+    async def begin_peer_repair(self, expected, diagnosis):
+        if (expected["phase"] not in PEER_REPAIR_PHASES
+                or "peer_repair" in expected
+                or await self.load(allow_peer_repair=True) != expected
+                or diagnosis.token is None):
+            raise RepairError("Global peer repair state changed")
+        updated = {**expected, "peer_repair": {"phase": expected["phase"],
+                   "token": diagnosis.token, "evidence": capture_evidence(diagnosis)}}
+        try:
+            self._validate(updated)
+        except ValueError as err:
+            raise RepairError("Peer repair archive bounds or format exceeded") from err
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Peer repair intent unverified")
+        return updated
+
+    async def finish_peer_repair(self, expected, results):
+        if ("peer_repair" not in expected
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Global peer repair state changed")
+        updated = dict(expected)
+        entry = updated.pop("peer_repair")
+        updated["peer_repair_history"] = [*expected.get("peer_repair_history", []),
+                                          {**entry, "results": results}]
+        if "settings_approval" in updated:
+            updated["settings_revision"] = expected.get("settings_revision", 0) + 1
+            updated["settings_history"] = expected.get("settings_history", [])
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load() != updated:
+            raise StorageError("Peer repair completion unverified")
         return updated
 
     async def save_evidence_revision(self, expected, diagnosis):
