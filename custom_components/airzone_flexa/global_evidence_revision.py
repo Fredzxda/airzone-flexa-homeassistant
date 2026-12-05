@@ -2,8 +2,8 @@
 
 Preserve prior byte snapshots and invalidate all electrical confirmations.
 A lost readable settings/incident peer can be reconstructed from its last
-archived payload. Divergent readable settings/incident peers require a later
-conflict-resolution workflow, not silent replacement of an obligation.
+archived payload. A separate explicit conflict review may retain a changed
+readable snapshot without dropping unresolved incident obligations.
 """
 import base64
 from contextlib import asynccontextmanager, nullcontext
@@ -27,6 +27,55 @@ class EvidenceRevisionPreview:
     recoverable_peers: tuple[str, ...]
     conflicts: tuple[str, ...]
     pending_on: bool | None
+
+
+@dataclass(frozen=True)
+class ReadableConflict:
+    name: str
+    previous_digest: str | None
+    current_digest: str | None
+    allowed: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class ReadableConflictPreview:
+    evidence: EvidenceRevisionPreview
+    conflicts: tuple[ReadableConflict, ...]
+
+
+def _contains_all_incident_evidence(before, after):
+    """Conservative monotonic extension; never infer that an incident closed."""
+    def unresolved(data):
+        return ([data["active"]] if data["active"] is not None else []) + data.get("deferred", [])
+    if any(not any(_same_payload(old, item) for item in unresolved(after))
+           for old in unresolved(before)):
+        return False
+    if not _same_payload(before.get("history_loss_review"), after.get("history_loss_review")):
+        return False
+    if after.get("electrical_revision", 0) < before.get("electrical_revision", 0):
+        return False
+    # Keep exact order and contents of existing archive/approval history.
+    if not _same_payload(before["archives"], after["archives"][:len(before["archives"])]):
+        return False
+    for key in ("repairs", "approval_history"):
+        old = before.get(key, {})
+        new = after.get(key, {})
+        if any(name not in new or not _same_payload(value, new[name])
+               for name, value in old.items()):
+            return False
+    # A same-ID record with a conflicting body is not an additive change.
+    by_id = {}
+    for item in [*after["archives"], *unresolved(after)]:
+        iid = item["incident_id"]
+        if iid in by_id and not _same_payload(by_id[iid], item):
+            return False
+        by_id[iid] = item
+    known = {"active", "deferred", "archives", "repairs", "approval_history",
+             "electrical_revision", "history_loss_review"}
+    # Preserve all other metadata exactly, including unfamiliar receipt types.
+    return _same_payload({k: v for k, v in before.items() if k not in known},
+                         {k: v for k, v in after.items() if k not in known})
 
 
 class GlobalEvidenceRevision:
@@ -85,6 +134,47 @@ class GlobalEvidenceRevision:
     async def preview(self):
         async with self._owned():
             return (await self._context())[-1]
+
+    async def _conflict_context(self):
+        record, diagnosis, preview = await self._context()
+        if not preview.conflicts:
+            raise RepairError("No readable journal conflict")
+        by_name = {j.name: j for j in diagnosis.journals}
+        items = []
+        for name in preview.conflicts:
+            current = by_name[name]
+            previous = latest_readable_peer(record, name)
+            prior = None if previous is None else previous["digest"]
+            allowed = (name in ("checkpoint", "restoration", "incidents")
+                       and previous is not None and current.status == "readable")
+            reason = "retain_current_snapshot_and_archived_candidate" if allowed else "unsupported_evidence"
+            if allowed and name == "incidents":
+                store = self.record.inspector.stores[name]
+                before = self.startup.incidents.validate_payload(store._decode(
+                    base64.b64decode(previous["bytes"], validate=True)))
+                after = self.startup.incidents.validate_payload(store._decode(current.raw))
+                allowed = _contains_all_incident_evidence(before, after)
+                reason = "all_incident_evidence_preserved" if allowed else "incident_or_approval_conflict"
+            items.append(ReadableConflict(name, prior, current.digest, allowed, reason))
+        return record, diagnosis, ReadableConflictPreview(preview, tuple(items))
+
+    async def conflict_preview(self):
+        async with self._owned():
+            return (await self._conflict_context())[-1]
+
+    async def review_conflicts(self, preview, *, confirmed=False):
+        if confirmed is not True or not isinstance(preview, ReadableConflictPreview):
+            raise RepairError("Explicit readable conflict confirmation required")
+        async with self._owned():
+            record, diagnosis, current = await self._conflict_context()
+            if current != preview:
+                raise RepairError("Readable conflict preview changed")
+            if not all(item.allowed for item in current.conflicts):
+                raise RepairError("Unresolved incident or unsupported evidence conflict")
+            decisions = [{"name": item.name, "previous_digest": item.previous_digest,
+                          "current_digest": item.current_digest} for item in current.conflicts]
+            await self.record.save_evidence_revision(record, diagnosis, conflict_review=decisions)
+        return "global_recovery"
 
     async def revise(self, preview, *, confirmed=False):
         if confirmed is not True or not isinstance(preview, EvidenceRevisionPreview):

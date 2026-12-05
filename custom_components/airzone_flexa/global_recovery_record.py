@@ -84,6 +84,7 @@ class GlobalRecoveryRecord:
                                   "peer_settings_recheck")}
         self._validate_snapshot(current)
         total = 0
+        previous_readable = {}
         for snapshot in [*history, current]:
             if snapshot is not current:
                 if (not isinstance(snapshot, dict) or "evidence_history" in snapshot
@@ -94,6 +95,13 @@ class GlobalRecoveryRecord:
                 self._validate_snapshot(snapshot)
                 if snapshot["scope"]["zones"] != current["scope"]["zones"]:
                     raise ValueError("Historical zone scope mismatch")
+            for decision in snapshot.get("conflict_review", []):
+                name = decision["name"]
+                if previous_readable.get(name) != decision["previous_digest"]:
+                    raise ValueError("Conflict review lacks prior readable evidence")
+            for item in snapshot["evidence"]:
+                if item["status"] == "readable":
+                    previous_readable[item["name"]] = item["digest"]
             total += sum(len(base64.b64decode(j["bytes"], validate=True))
                          for j in snapshot["evidence"] if j["bytes"] is not None)
             if total > MAX_INLINE_ARCHIVE_BYTES:
@@ -240,7 +248,7 @@ class GlobalRecoveryRecord:
     def _validate_snapshot(self, data):
         fields = {"version", "recovery_id", "phase", "scope", "token", "evidence"}
         if not isinstance(data, dict) or set(data) - {"settings_history", "settings_revision", "retirement_resume_phase",
-                "retirement_approval"} not in (
+                "retirement_approval", "conflict_review"} not in (
                 fields, fields | {"power_confirmation"},
                 fields | {"power_confirmation", "settings_approval"}):
             raise ValueError("Invalid global recovery record")
@@ -308,6 +316,27 @@ class GlobalRecoveryRecord:
             raise ValueError("Incomplete archived journal set")
         if diagnosis_token(scope, observations) != data["token"]:
             raise ValueError("Global recovery evidence token mismatch")
+        if "conflict_review" in data:
+            decisions = data["conflict_review"]
+            if not isinstance(decisions, list) or not decisions:
+                raise ValueError("Invalid conflict review")
+            seen = set()
+            by_name = {item["name"]: item for item in data["evidence"]}
+            for decision in decisions:
+                if (not isinstance(decision, dict) or set(decision) != {
+                        "name", "previous_digest", "current_digest"}
+                        or decision["name"] not in DAMAGE_PEERS
+                        or decision["name"] in seen):
+                    raise ValueError("Invalid conflict decision")
+                name = decision["name"]
+                seen.add(name)
+                prior = decision["previous_digest"]
+                if (not isinstance(prior, str) or len(prior) != 64
+                        or any(c not in "0123456789abcdef" for c in prior)
+                        or by_name[name]["status"] != "readable"
+                        or decision["current_digest"] != by_name[name]["digest"]
+                        or prior == decision["current_digest"]):
+                    raise ValueError("Invalid conflict evidence digests")
         if data["phase"] != "archived":
             proof = data["power_confirmation"]
             if (not isinstance(proof, dict) or set(proof) != {
@@ -675,7 +704,7 @@ class GlobalRecoveryRecord:
             raise StorageError("Peer repair completion unverified")
         return updated
 
-    async def save_evidence_revision(self, expected, diagnosis):
+    async def save_evidence_revision(self, expected, diagnosis, *, conflict_review=None):
         """Under startup/power locks: preserve prior snapshot before resetting proof."""
         if (expected["phase"] not in ("archived", "power_confirmed")
                 or await self.load() != expected or diagnosis.token is None):
@@ -690,6 +719,8 @@ class GlobalRecoveryRecord:
         updated = {"version": 1, "recovery_id": expected["recovery_id"],
                    "phase": "archived", "scope": scope, "token": diagnosis.token,
                    "evidence": capture_evidence(diagnosis), "evidence_history": history}
+        if conflict_review is not None:
+            updated["conflict_review"] = list(conflict_review)
         try:
             self._validate(updated)
         except ValueError as err:

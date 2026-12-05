@@ -5642,3 +5642,137 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         await engine.repair_peers(await engine.preview(), confirmed=True)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def test_readable_conflict_review_retains_displaced_checkpoint_as_candidate(self):
+        journals = await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        await asyncio.to_thread(journals.power.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        await startup.checkpoints.store.async_save({"checkpoint": None})
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.conflict_preview()
+        self.assertEqual(len(preview.conflicts), 1)
+        self.assertEqual(preview.conflicts[0].name, "checkpoint")
+        self.assertTrue(preview.conflicts[0].allowed)
+        with self.assertRaises(RepairError):
+            await revision.review_conflicts(preview)
+        await revision.review_conflicts(preview, confirmed=True)
+        result = await archive.load()
+        self.assertEqual(result["evidence_history"], [original])
+        self.assertEqual(result["conflict_review"][0]["previous_digest"],
+                         preview.conflicts[0].previous_digest)
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        reconstruction = GlobalJournalReconstruction(startup, verify)
+        await reconstruction.reconstruct(await reconstruction.preview(), confirmed=True)
+        review = GlobalSettingsReview(startup, verify)
+        settings = await review.preview()
+        archived = next(c for c in settings.candidates if c.source == "archived_checkpoint_1")
+        self.assertEqual(archived.settings, self.settings)
+        self.assertTrue(archived.compatible)
+        await review.approve(settings, source=archived.source, confirmed=True)
+        self.assertEqual((await archive.load())["settings_approval"]["source"], archived.source)
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_readable_conflict_review_accepts_additive_incident_without_losing_approval(self):
+        startup, original_incidents = await self.approved_settings_before_electrical_failure()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        # Add a new historical incident without changing any saved approval.
+        changed = await startup.incidents.snapshot()
+        changed["archives"].append({"incident_id": "extra-history",
+            "reason": "invalid_settings", "evidence": {"kind": "missing_settings"}})
+        await startup.incidents.storage.async_save(changed)
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.conflict_preview()
+        self.assertEqual(preview.conflicts[0].name, "incidents")
+        self.assertTrue(preview.conflicts[0].allowed)
+        await revision.review_conflicts(preview, confirmed=True)
+        self.assertEqual(await startup.incidents.snapshot(), changed)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        power = GlobalPowerRepair(startup, verify)
+        await power.confirm(await power.preview(), confirmed=True)
+        reconstruction = GlobalJournalReconstruction(startup, verify)
+        await reconstruction.reconstruct(await reconstruction.preview(), confirmed=True)
+        review = GlobalSettingsReview(startup, verify)
+        candidate = await review.preview()
+        self.assertEqual(candidate.preferred.settings, self.settings)
+        self.assertEqual(candidate.preferred.incident_id, original_incidents["active"]["incident_id"])
+        self.assertEqual((await archive.load())["evidence_history"], [original])
+        self.assertEqual(switch.calls, [])
+        self.assertEqual(bus.words[259], 230)
+
+    async def test_readable_conflict_review_refuses_removed_or_changed_approval(self):
+        startup, original_incidents = await self.approved_settings_before_electrical_failure()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        iid = original_incidents["active"]["incident_id"]
+        changed = await startup.incidents.snapshot()
+        changed["repairs"].pop(iid)
+        await startup.incidents.storage.async_save(changed)
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.conflict_preview()
+        self.assertFalse(preview.conflicts[0].allowed)
+        with self.assertRaises(RepairError):
+            await revision.review_conflicts(preview, confirmed=True)
+        self.assertEqual(await archive.load(), original)
+        changed = await startup.incidents.snapshot()
+        changed["repairs"][iid] = {"mode": 4,
+            "settings": [asdict(ZoneSettings(1, 180, 300, 240, 1))]}
+        await startup.incidents.storage.async_save(changed)
+        preview = await revision.conflict_preview()
+        self.assertFalse(preview.conflicts[0].allowed)
+        with self.assertRaises(RepairError):
+            await revision.review_conflicts(preview, confirmed=True)
+        self.assertEqual(await archive.load(), original)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_readable_conflict_review_atomic_stale_and_concurrent_confirmation(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        journals = await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        await asyncio.to_thread(journals.power.store.path.unlink)
+        startup, bus, switch = self.strict_startup()
+        startup.manager.suspend(reason="startup")
+        archive = GlobalRecoveryRecord(startup)
+        original = await archive.archive((await archive.inspector.inspect()).token, confirmed=True)
+        await startup.checkpoints.store.async_save({"checkpoint": None})
+        revision = GlobalEvidenceRevision(startup)
+        preview = await revision.conflict_preview()
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Cannot persist conflict review")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await revision.review_conflicts(preview, confirmed=True)
+        self.assertEqual(await archive.load(), original)
+        await startup.legacy.save([asdict(z) for z in self.settings])
+        with self.assertRaises(RepairError):
+            await revision.review_conflicts(preview, confirmed=True)
+        preview = await revision.conflict_preview()
+        results = await asyncio.gather(revision.review_conflicts(preview, confirmed=True),
+            revision.review_conflicts(preview, confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        self.assertEqual((await archive.load())["evidence_history"], [original])
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)

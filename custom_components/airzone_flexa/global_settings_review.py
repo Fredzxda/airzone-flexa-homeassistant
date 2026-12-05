@@ -4,6 +4,7 @@ Only unresolved incident approvals can be reused as approvals. Old snapshots
 are candidates, never recovery-stage authority. This component is read-only
 with respect to hardware and the five peer journals.
 """
+import base64
 from dataclasses import asdict, dataclass
 
 from .global_journal_reconstruction import GlobalJournalReconstruction
@@ -103,6 +104,27 @@ class GlobalSettingsReview(GlobalJournalReconstruction):
         legacy = await self.startup.legacy.load()
         add_checkpoint("checkpoint", checkpoint)
         add_legacy("restoration", legacy)
+        # An explicitly reviewed snapshot conflict does not authorize an old
+        # checkpoint stage. Offer the displaced bytes only as settings candidates.
+        snapshots = [*record.get("evidence_history", []), record]
+        for index, snapshot in enumerate(snapshots):
+            for decision in snapshot.get("conflict_review", []):
+                name = decision["name"]
+                if name not in ("checkpoint", "restoration"):
+                    continue
+                earlier = next((item for prior in reversed(snapshots[:index])
+                    for item in prior["evidence"] if item["name"] == name
+                    and item["status"] == "readable"
+                    and item["digest"] == decision["previous_digest"]), None)
+                if earlier is None:
+                    raise RepairError("Archived conflict candidate unavailable")
+                store = self.record.inspector.stores[name]
+                payload = store._decode(base64.b64decode(earlier["bytes"], validate=True))
+                source = f"archived_{name}_{index}"
+                if name == "checkpoint":
+                    add_checkpoint(source, payload["checkpoint"])
+                else:
+                    add_legacy(source, payload["settings"])
         # When a peer was lost, an unresolved settings incident may still
         # contain its original snapshot. Never pick a closed historical repair.
         if settings_owner is not None and settings_owner["evidence"].get("kind") == "conflicting_settings":
