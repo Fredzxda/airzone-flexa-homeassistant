@@ -33,6 +33,20 @@ def capture_evidence(diagnosis):
 
 
 DAMAGE_PEERS = ("checkpoint", "restoration", "incidents")
+SAFETY_PEERS = ("inventory", "power")
+ALL_PEERS = ("inventory", *JOURNALS)
+
+
+def safety_preimages(safety):
+    """Latest observation and union of explicitly selected safety targets."""
+    selected = set(safety["names"])
+    latest = safety["evidence"]
+    for revision in safety.get("revisions", []):
+        selected.update(name for name in revision["changed"] if name in SAFETY_PEERS)
+        latest = revision["evidence"]
+    return tuple(name for name in SAFETY_PEERS if name in selected), {
+        j["name"]: j for j in latest}
+
 
 
 def active_peer_preimages(active):
@@ -166,7 +180,7 @@ class GlobalRecoveryRecord:
                 raise ValueError("Invalid active safety repair")
             for safety in [*safety_history, *([] if pending_safety is None else [pending_safety])]:
                 fields = {"token", "evidence", "names"}
-                if not isinstance(safety, dict) or set(safety) != (
+                if not isinstance(safety, dict) or set(safety) - {"revisions"} != (
                         fields if safety is pending_safety else fields | {"results"}):
                     raise ValueError("Invalid safety repair evidence")
                 self._validate_snapshot({"version": 1, "recovery_id": current["recovery_id"],
@@ -179,9 +193,40 @@ class GlobalRecoveryRecord:
                         or any(j["status"] not in ("missing", "malformed")
                                for j in safety["evidence"] if j["name"] in names)):
                     raise ValueError("Invalid safety repair selection")
+                safety_revisions = safety.get("revisions", [])
+                if not isinstance(safety_revisions, list) or len(safety_revisions) > MAX_EVIDENCE_REVISIONS:
+                    raise ValueError("Invalid safety revision history")
+                previous = {j["name"]: j for j in safety["evidence"]}
+                selected = set(names)
+                for revision in safety_revisions:
+                    if not isinstance(revision, dict) or set(revision) != {"token", "evidence", "changed"}:
+                        raise ValueError("Invalid safety damage revision")
+                    self._validate_snapshot({"version": 1, "recovery_id": current["recovery_id"],
+                        "phase": "archived", "scope": current["scope"],
+                        "token": revision["token"], "evidence": revision["evidence"]})
+                    changed = revision["changed"]
+                    if (not isinstance(changed, list) or not changed
+                            or changed != [name for name in ALL_PEERS if name in changed]):
+                        raise ValueError("Invalid safety revision selection")
+                    for j in revision["evidence"]:
+                        name = j["name"]
+                        prior = previous[name]
+                        if name in changed:
+                            if (j["status"] not in ("missing", "malformed")
+                                    or (j["status"], j["digest"], j["detail"]) ==
+                                       (prior["status"], prior["digest"], prior["detail"])):
+                                raise ValueError("Invalid new safety damage")
+                        elif name not in selected and j != prior:
+                            raise ValueError("Unplanned safety revision change")
+                    selected.update(name for name in changed if name in SAFETY_PEERS)
+                    previous = {j["name"]: j for j in revision["evidence"]}
+                    total += sum(len(base64.b64decode(j["bytes"], validate=True))
+                                 for j in revision["evidence"] if j["bytes"] is not None)
+                    if total > MAX_INLINE_ARCHIVE_BYTES:
+                        raise ValueError("Cumulative archive size exceeded")
                 if safety is not pending_safety:
                     results = safety["results"]
-                    if (not isinstance(results, dict) or set(results) != set(names)
+                    if (not isinstance(results, dict) or set(results) != selected
                             or any(not isinstance(d, str) or len(d) != 64
                                    or any(c not in "0123456789abcdef" for c in d)
                                    for d in results.values())):
@@ -526,6 +571,36 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load(allow_peer_repair=True) != updated:
             raise StorageError("Safety repair intent unverified")
+        return updated
+
+    async def revise_safety_repair(self, expected, diagnosis, changed, non_safety):
+        """Keep all prior safety preimages and extend the same pending intent."""
+        active = expected.get("peer_repair", {})
+        pending = active.get("safety_repair")
+        if (not isinstance(pending, dict) or diagnosis.token is None
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active safety revision changed")
+        captured = capture_evidence(diagnosis)
+        revision = {"token": diagnosis.token, "evidence": captured,
+                    "changed": list(changed)}
+        peer = {**active, "safety_repair": {**pending, "revisions":
+                [*pending.get("revisions", []), revision]}}
+        # Non-safety damage becomes part of the outer plan atomically with
+        # the safety revision, so neither workflow waits for the other.
+        if non_safety:
+            peer["damage_revisions"] = [*active.get("damage_revisions", []),
+                {"token": diagnosis.token, "evidence": captured, "names": list(non_safety)}]
+        updated = {**expected, "peer_repair": peer}
+        if "settings_approval" in updated:
+            updated["settings_revision"] = expected.get("settings_revision", 0) + 1
+            updated["settings_history"] = expected.get("settings_history", [])
+        try:
+            self._validate(updated)
+        except ValueError as err:
+            raise RepairError("Safety revision archive bounds or format exceeded") from err
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Safety revision unverified")
         return updated
 
     async def finish_safety_repair(self, expected, results):

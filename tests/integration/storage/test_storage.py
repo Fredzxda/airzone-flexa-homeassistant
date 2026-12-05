@@ -5496,3 +5496,149 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.words[259], 220)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def pending_safety_revision_fixture(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        bus.words[259] = 231
+        await engine.approve_settings(await engine.settings_preview(), source="resume", confirmed=True)
+        inventory = engine.record.inspector.stores["inventory"]
+        await asyncio.to_thread(inventory.path.write_bytes, b'{')
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        safety = GlobalActiveSafetyRepair(startup, verify)
+        def fail_power(path, *args, **kwargs):
+            if str(path).endswith(".power"):
+                raise WriteError("Interrupted safety repair")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_power):
+            with self.assertRaises(StorageError):
+                await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        pending = await safety.record.load(allow_peer_repair=True)
+        return startup, bus, switch, original, pending, safety
+
+    async def test_pending_safety_revision_repeated_loss_and_incident_loss(self):
+        startup, bus, switch, original, pending, safety = await self.pending_safety_revision_fixture()
+        incidents = await startup.incidents.snapshot()
+        old_preview = await safety.safety_preview()
+        inventory = safety.record.inspector.stores["inventory"]
+        await asyncio.to_thread(inventory.path.unlink)
+        await asyncio.to_thread(startup.incidents.storage.path.write_bytes, b'{')
+        with self.assertRaises(RepairError):
+            await safety.safety_preview()
+        preview = await safety.revision_preview()
+        self.assertEqual(preview.changed, ("inventory", "incidents"))
+        self.assertEqual(preview.selected, ("inventory", "power"))
+        self.assertEqual(preview.non_safety, ("incidents",))
+        with self.assertRaises(RepairError):
+            await safety.revise_safety(preview)
+        await safety.revise_safety(preview, confirmed=True)
+        revised = await safety.record.load(allow_peer_repair=True)
+        self.assertEqual(revised["peer_repair"]["safety_repair"]["evidence"],
+                         pending["peer_repair"]["safety_repair"]["evidence"])
+        self.assertEqual(revised["settings_approval"], pending["settings_approval"])
+        self.assertTrue(revised["peer_settings_recheck"])
+        with self.assertRaises(RepairError):
+            await safety.repair_safety(old_preview, confirmed=True)
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        safety = GlobalActiveSafetyRepair(startup, verify)
+        await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        self.assertEqual(bus.words[259], 231)
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        self.assertEqual(switch.calls, [])
+        engine = GlobalActivePeerSettings(startup, verify)
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        receipt = result["peer_repair_history"][0]
+        self.assertEqual(len(receipt["damage_revisions"]), 1)
+        self.assertEqual(len(receipt["safety_repairs"][0]["revisions"]), 1)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_pending_safety_revision_atomic_and_concurrent_confirmations(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, pending, safety = await self.pending_safety_revision_fixture()
+        await asyncio.to_thread(startup.journal.store.path.write_bytes, b'{')
+        preview = await safety.revision_preview()
+        self.assertEqual(preview.changed, ("power",))
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Interrupted revision")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await safety.revise_safety(preview, confirmed=True)
+        self.assertEqual(await safety.record.load(allow_peer_repair=True), pending)
+        results = await asyncio.gather(safety.revise_safety(preview, confirmed=True),
+            safety.revise_safety(preview, confirmed=True), return_exceptions=True)
+        self.assertEqual(results.count("global_recovery"), 1)
+        self.assertEqual(sum(isinstance(r, RepairError) for r in results), 1)
+        first = await safety.record.load(allow_peer_repair=True)
+        await asyncio.to_thread(startup.journal.store.path.write_bytes, b'broken')
+        await safety.revise_safety(await safety.revision_preview(), confirmed=True)
+        second = await safety.record.load(allow_peer_repair=True)
+        revisions = second["peer_repair"]["safety_repair"]["revisions"]
+        self.assertEqual(len(revisions), 2)
+        self.assertEqual(revisions[0], first["peer_repair"]["safety_repair"]["revisions"][0])
+        await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        self.assertEqual(bus.words[259], 231)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_pending_safety_revision_refuses_pending_on_and_readable_divergence(self):
+        startup, bus, switch, original, pending, safety = await self.pending_safety_revision_fixture()
+        await asyncio.to_thread(startup.incidents.storage.path.unlink)
+        preview = await safety.revision_preview()
+        await startup.journal.store.create_missing({"pending": True, "switch_id": self.switch_id})
+        with self.assertRaises(RepairError):
+            await safety.revise_safety(preview, confirmed=True)
+        self.assertEqual(await safety.record.load(allow_peer_repair=True), pending)
+        self.assertTrue((await startup.journal.raw_marker())["pending"])
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        await startup.legacy.save([asdict(z) for z in self.settings])
+        with self.assertRaises(RepairError):
+            await safety.revision_preview()
+        self.assertEqual(await safety.record.load(allow_peer_repair=True), pending)
+        self.assertEqual(bus.words[259], 231)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_pending_safety_revision_adds_new_safety_target(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        safety = GlobalActiveSafetyRepair(startup, verify)
+        def fail_power(path, *args, **kwargs):
+            if str(path).endswith(".power"):
+                raise WriteError("Interrupted safety repair")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_power):
+            with self.assertRaises(StorageError):
+                await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        await asyncio.to_thread(safety.record.inspector.stores["inventory"].path.unlink)
+        preview = await safety.revision_preview()
+        self.assertEqual(preview.changed, ("inventory",))
+        self.assertEqual(preview.selected, ("inventory", "power"))
+        await safety.revise_safety(preview, confirmed=True)
+        await safety.repair_safety(await safety.safety_preview(), confirmed=True)
+        result = await safety.record.load(allow_peer_repair=True)
+        receipt = result["peer_repair"]["safety_repairs"][0]
+        self.assertEqual(receipt["names"], ["power"])
+        self.assertEqual(set(receipt["results"]), {"inventory", "power"})
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
