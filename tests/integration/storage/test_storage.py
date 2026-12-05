@@ -4947,3 +4947,147 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(switch.calls, [])
                 self.assertEqual(bus.words[259], 230)
                 self.assertTrue(startup.manager.suspended)
+
+    async def test_late_peer_roll_forward_resolves_ambiguous_checkpoint(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=True)
+        def fail_checkpoint(path, *args, **kwargs):
+            if str(path).endswith(".checkpoint"):
+                raise WriteError("Interrupted retirement")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await retirement.retire(await retirement.preview(), confirmed=True)
+        before = await retirement.record.load()
+        incidents = await startup.incidents.snapshot()
+        self.assertIsNone(incidents["active"])
+        await asyncio.to_thread(startup.checkpoints.store.path.unlink)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalLatePeerRepair(startup, verify)
+        with self.assertRaisesRegex(RepairError, "Ambiguous"):
+            await engine.preview()
+        preview = await engine.preview(roll_forward=True)
+        self.assertTrue(preview.roll_forward)
+        self.assertEqual(dict(preview.actions)["checkpoint"], "repair")
+        with self.assertRaises(RepairError):
+            await engine.repair_peers(preview)
+        bus.words[259] = 231
+        with self.assertRaises(RepairError):
+            await engine.repair_peers(preview, confirmed=True)
+        self.assertEqual(await engine.record.load(), before)
+        bus.words[259] = 220
+        await engine.repair_peers(await engine.preview(roll_forward=True), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["phase"], "retiring")
+        self.assertEqual(result["settings_approval"], before["settings_approval"])
+        self.assertEqual(result["peer_repair_history"][0]["advance"], [])
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        self.assertEqual((await retirement.record.load())["phase"], "obligations_reconciled")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_late_peer_roll_forward_archives_incident_before_missing_checkpoint(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        for fail_at in range(1, 5):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"late_roll_forward_{fail_at}"
+                startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+                    saved_approval=True)
+                def fail_incident(path, *args, **kwargs):
+                    if str(path).endswith(".incidents"):
+                        raise WriteError("Interrupted before incident closure")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_incident):
+                    with self.assertRaises(StorageError):
+                        await retirement.retire(await retirement.preview(), confirmed=True)
+                before = await retirement.record.load()
+                incident = await startup.incidents.snapshot()
+                await asyncio.to_thread(startup.checkpoints.store.path.write_bytes, b'{')
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                engine = GlobalLatePeerRepair(startup, verify)
+                preview = await engine.preview(roll_forward=True)
+                self.assertEqual(dict(preview.actions)["incidents"], "advance")
+                self.assertEqual(dict(preview.actions)["checkpoint"], "repair")
+                writes = []
+                def fail_save(path, *args, **kwargs):
+                    writes.append(Path(path).suffix)
+                    if len(writes) == fail_at:
+                        raise WriteError("Interrupted retirement continuation")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_save):
+                    with self.assertRaises(StorageError):
+                        await engine.repair_peers(preview, confirmed=True)
+                self.assertEqual(writes, [".global_recovery", ".incidents", ".checkpoint",
+                                         ".global_recovery"][:fail_at])
+                words = dict(bus.words)
+                startup, bus, switch = self.strict_startup()
+                bus.words.update(words)
+                switch.entity_id = self.switch_id
+                self.assertEqual(await startup.run(), "global_recovery")
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                engine = GlobalLatePeerRepair(startup, verify)
+                await engine.repair_peers(await engine.preview(roll_forward=True), confirmed=True)
+                result = await engine.record.load()
+                self.assertEqual(result["phase"], "retiring")
+                self.assertEqual(result["settings_approval"], before["settings_approval"])
+                self.assertEqual(result["evidence"], original["evidence"])
+                receipt = result["peer_repair_history"][0]
+                self.assertEqual(receipt["advance"], ["incidents"])
+                self.assertEqual(set(receipt["results"]), {"incidents", "checkpoint"})
+                final = await startup.incidents.snapshot()
+                self.assertIsNone(final["active"])
+                self.assertIn(incident["active"], final["archives"])
+                self.assertEqual(final["repairs"], incident["repairs"])
+                self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+                retirement = GlobalObligationRetirement(startup, verify)
+                await retirement.retire(await retirement.preview(), confirmed=True)
+                self.assertEqual((await retirement.record.load())["phase"], "obligations_reconciled")
+                self.assertEqual(switch.calls, [])
+                self.assertTrue(startup.manager.suspended)
+
+    async def test_late_peer_roll_forward_all_peers_lost_during_retirement(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=True)
+        def fail_incident(path, *args, **kwargs):
+            if str(path).endswith(".incidents"):
+                raise WriteError("Interrupted retirement")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_incident):
+            with self.assertRaises(StorageError):
+                await retirement.retire(await retirement.preview(), confirmed=True)
+        before = await retirement.record.load()
+        incident = await startup.incidents.snapshot()
+        for store in retirement.record.inspector.stores.values():
+            await asyncio.to_thread(store.path.unlink)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalLatePeerRepair(startup, verify)
+        preview = await engine.preview(roll_forward=True)
+        self.assertEqual(dict(preview.actions), {name: "repair" for name in
+                         ("inventory", *JOURNALS)})
+        await engine.repair_peers(preview, confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["settings_approval"], before["settings_approval"])
+        self.assertEqual(result["evidence"], original["evidence"])
+        final = await startup.incidents.snapshot()
+        self.assertIsNone(final["active"])
+        self.assertIn(incident["active"], final["archives"])
+        self.assertEqual(final["repairs"], incident["repairs"])
+        self.assertIsNone(await startup.checkpoints.raw_checkpoint())
+        self.assertIsNone(await startup.legacy.load())
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        self.assertEqual((await retirement.record.load())["phase"], "obligations_reconciled")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)

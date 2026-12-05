@@ -80,7 +80,7 @@ class GlobalRecoveryRecord:
         for entry in [*repairs, *([] if active is None else [active])]:
             completed = entry is not active
             fields = {"phase", "token", "evidence"}
-            if not isinstance(entry, dict) or set(entry) != (
+            if not isinstance(entry, dict) or set(entry) - {"advance"} != (
                     fields | {"results"} if completed else fields):
                 raise ValueError("Invalid peer repair evidence")
             if entry["phase"] not in PEER_REPAIR_PHASES or (
@@ -93,9 +93,19 @@ class GlobalRecoveryRecord:
                        if j["status"] in ("missing", "malformed")}
             if not damaged:
                 raise ValueError("Missing peer damage")
+            advance = entry.get("advance", [])
+            if "advance" in entry:
+                if (entry["phase"] != "retiring" or not isinstance(advance, list)
+                        or any(name not in ("incidents", "restoration", "checkpoint")
+                               for name in advance)
+                        or len(set(advance)) != len(advance)
+                        or damaged.intersection(advance)
+                        or any(j["status"] != "readable" for j in entry["evidence"]
+                               if j["name"] in advance)):
+                    raise ValueError("Invalid retirement continuation intent")
             if completed:
                 results = entry["results"]
-                if (not isinstance(results, dict) or set(results) != damaged
+                if (not isinstance(results, dict) or set(results) != damaged | set(advance)
                         or any(not isinstance(d, str) or len(d) != 64
                                or any(c not in "0123456789abcdef" for c in d)
                                for d in results.values())):
@@ -381,7 +391,7 @@ class GlobalRecoveryRecord:
             raise StorageError("Global retirement phase unverified")
         return updated
 
-    async def begin_peer_repair(self, expected, diagnosis):
+    async def begin_peer_repair(self, expected, diagnosis, *, advance=None):
         if (expected["phase"] not in PEER_REPAIR_PHASES
                 or "peer_repair" in expected
                 or await self.load(allow_peer_repair=True) != expected
@@ -389,6 +399,8 @@ class GlobalRecoveryRecord:
             raise RepairError("Global peer repair state changed")
         updated = {**expected, "peer_repair": {"phase": expected["phase"],
                    "token": diagnosis.token, "evidence": capture_evidence(diagnosis)}}
+        if advance is not None:
+            updated["peer_repair"]["advance"] = list(advance)
         try:
             self._validate(updated)
         except ValueError as err:
