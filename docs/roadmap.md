@@ -1,8 +1,8 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-05. Validated baseline: `38b6d60` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 200 real-storage
-integration tests; HACS and hassfest passed (495 tests).
+Updated 2026-12-05. Validated baseline: `b45eb8a` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 204 real-storage
+integration tests; HACS and hassfest passed (499 tests).
 
 ## Fixed scope and delivery rule
 
@@ -15,10 +15,20 @@ until its stated acceptance criteria pass.
 | Milestone | Status | Acceptance |
 | --- | --- | --- |
 | 1. Recovery engine | Complete within component scope | Existing recovery, approvals, combined damage, durable evidence, fail-closed behavior; CI at `38b6d60`. |
-| 2. Final recovery release | Implemented, pending CI | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
-| 3. Native Home Assistant integration | Planned | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
+| 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
+| 3. Native Home Assistant integration | In progress — entry runtime and lifecycle implemented, pending CI | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
 | 4. Complete system validation | Planned | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
 | 5. Real hardware and release | Planned | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
+
+## Current milestone 3 delivery
+
+The config-entry runtime now owns the strict journals, paced transport, command
+manager, durable startup, bounded retry, burst polling, confirmed settings,
+presence/statistics persistence and optional switch supervision. Existing entries
+are never provisioned on startup. The configuration flow remains disabled until
+explicit trusted identity/provisioning is connected. Native repair routing,
+global repair forms, climate entities and optional notifications/diagnostics
+still need to be connected before this milestone is complete.
 
 ## Development rules
 

@@ -14,6 +14,9 @@ from custom_components.airzone_flexa.repairs import RepairsBridge, async_create_
 from homeassistant.util.file import WriteError
 from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
+from custom_components.airzone_flexa.runtime import AirzoneRuntime, RuntimeConfig
+from custom_components.airzone_flexa import async_setup_entry, async_unload_entry
+from types import SimpleNamespace
 from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
 from custom_components.airzone_flexa.missing_settings_repair import MissingSettingsRepair
 from custom_components.airzone_flexa.conflicting_settings_repair import ConflictingSettingsRepair
@@ -5890,3 +5893,107 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await release.release(preview, confirmed=True), "degraded")
         self.assertFalse(startup.manager.suspended)
         self.assertEqual(switch.calls, [])
+
+    def runtime_config(self, *, switch_id=None):
+        return RuntimeConfig(self.controller_id, "127.0.0.1", (1,), switch_id)
+
+    def runtime_bus(self):
+        class RuntimeBus(Bus):
+            def __init__(self):
+                super().__init__()
+                self.reads = []
+                self.writes = []
+                self.closed = False
+            async def read(self, address):
+                self.reads.append((address, 1))
+                return await super().read(address)
+            async def read_burst(self, address, count):
+                self.reads.append((address, count))
+                return tuple(self.words.get(address + i, 0) for i in range(count))
+            async def write(self, address, value):
+                self.writes.append((address, value))
+                await super().write(address, value)
+            def close(self):
+                self.closed = True
+        return RuntimeBus()
+
+    async def wait_runtime(self, runtime, *, samples=False):
+        async with asyncio.timeout(3):
+            while runtime.bridge.status is None or (samples and 266 not in runtime.poller.samples):
+                await asyncio.sleep(.01)
+
+    async def test_native_runtime_normal_burst_polling_and_unload(self):
+        await self.inventory(self.hass).provision_new(switch_id=None, confirmed_new=True)
+        bus = self.runtime_bus()
+        runtime = AirzoneRuntime(self.hass, self.entry_id, self.runtime_config(),
+                                 transport=bus, poll_interval=.01)
+        await runtime.start()
+        try:
+            await self.wait_runtime(runtime, samples=True)
+            self.assertEqual(runtime.bridge.status, "normal")
+            self.assertFalse(runtime.manager.suspended)
+            self.assertEqual(bus.reads[:3], [(9, 1), (0, 1), (256, 11)])
+            self.assertEqual(bus.writes, [])
+            self.assertEqual(runtime.poller.snapshot()[259].value, 220)
+        finally:
+            await runtime.close()
+        reads = list(bus.reads)
+        await asyncio.sleep(.03)
+        self.assertEqual(bus.reads, reads)
+        self.assertTrue(bus.closed)
+        self.assertTrue(runtime.manager.suspended)
+        self.assertTrue(runtime.bridge.closed)
+        self.assertTrue(runtime.statistics.closed)
+        self.assertFalse(runtime.presence.started)
+        self.assertGreater((await self.disk_data("statistics"))["successes"], 0)
+
+    async def test_native_runtime_missing_inventory_never_provisions_or_polls(self):
+        bus = self.runtime_bus()
+        runtime = AirzoneRuntime(self.hass, self.entry_id, self.runtime_config(),
+                                 transport=bus, poll_interval=.01)
+        await runtime.start()
+        try:
+            await self.wait_runtime(runtime)
+            self.assertEqual(runtime.bridge.status, "intervention_required")
+            self.assertTrue(runtime.manager.suspended)
+            self.assertIsNotNone(runtime.bridge.issue_id)
+            self.assertEqual(bus.reads, [])
+            self.assertEqual(bus.writes, [])
+            for suffix in ("inventory", *JOURNALS):
+                self.assertFalse(runtime.inventory._store(suffix).path.exists())
+        finally:
+            await runtime.close()
+        self.assertTrue(bus.closed)
+
+    async def test_native_runtime_config_entry_setup_and_unload(self):
+        await self.inventory(self.hass).provision_new(switch_id=None, confirmed_new=True)
+        entry = SimpleNamespace(entry_id=self.entry_id, unique_id=self.controller_id,
+            data={"controller_id": self.controller_id, "host": "127.0.0.1", "zones": [1]},
+            runtime_data=None)
+        bus = self.runtime_bus()
+        # Save the class before replacing its module binding.
+        cls = AirzoneRuntime
+        def factory(hass, entry_id, config):
+            return cls(hass, entry_id, config, transport=bus, poll_interval=.01)
+        with patch("custom_components.airzone_flexa.runtime.AirzoneRuntime", side_effect=factory):
+            self.assertTrue(await async_setup_entry(self.hass, entry))
+        runtime = entry.runtime_data
+        try:
+            await self.wait_runtime(runtime, samples=True)
+            self.assertEqual(runtime.bridge.status, "normal")
+        finally:
+            self.assertTrue(await async_unload_entry(self.hass, entry))
+        self.assertIsNone(entry.runtime_data)
+        self.assertTrue(bus.closed)
+
+    async def test_native_runtime_config_rejects_unbound_identity_and_unit_polling(self):
+        entry = SimpleNamespace(entry_id=self.entry_id, unique_id="other",
+            data={"controller_id": self.controller_id, "host": "127.0.0.1", "zones": [1]})
+        from homeassistant.exceptions import ConfigEntryNotReady
+        with self.assertRaises(ConfigEntryNotReady):
+            await async_setup_entry(self.hass, entry)
+        entry.unique_id = self.controller_id
+        entry.data["read_mode"] = "unit"
+        with self.assertRaises(ConfigEntryNotReady):
+            await async_setup_entry(self.hass, entry)
+        self.assertFalse(self.inventory(self.hass)._store("inventory").path.exists())

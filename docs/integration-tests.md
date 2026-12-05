@@ -468,3 +468,7 @@ integration tests cover identity structure, clean replacement with approval,
 new switch, removal with history hold, and unconfirmed matching ON.
 The first increment is CI validated at 63d4a8f. Combined damage and multiple
 independent electrical owners still require broader recovery.
+
+### Config-entry runtime lifecycle
+
+The real-storage suite now constructs the production runtime with isolated HA storage and an injected physical transport. It covers normal startup, burst polling, blocked missing inventory without implicit provisioning, config-entry setup/unload, persistence and rejection of an unbound identity or unit polling. The configuration flow remains deliberately disabled; identity verification, native repair routing, entity platforms and notifications are not yet wired. No physical deployment is authorized.
