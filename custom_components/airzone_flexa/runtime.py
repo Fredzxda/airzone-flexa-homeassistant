@@ -10,6 +10,7 @@ from .confirmed_store import ConfirmedStore
 from .durable_recovery import DurableRecovery
 from .durable_startup import DurableStartup
 from .journal_inventory import JournalInventory
+from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
 from .poller import Poller
 from .power import PowerController
@@ -115,6 +116,19 @@ class AirzoneRuntime:
         self.closed = False
         self.close_lock = asyncio.Lock()
 
+    async def verify_controller(self, owner):
+        # No serial number is available in the supported legacy map.
+        # This checks the immutable installation binding and exclusive owner;
+        # the caller must independently verify physical mode/presence.
+        return (not self.closed and owner is not None
+                and owner is self.manager.repair_owner
+                and binding_valid(self.config))
+
+    async def verify_settings_power(self):
+        if not await self.verify_controller(self.manager.repair_owner):
+            return False
+        return self.power is None or await self.power.switch.state() == "on"
+
     async def _obligations_clear(self):
         if self.manager.suspended or self.manager.maintenance_owner is not None:
             return False
@@ -139,10 +153,13 @@ class AirzoneRuntime:
             await self.presence.start()
             await self.confirmed_store.load()
             await self.statistics.start()
-            # Do not pretend a presence probe proves controller identity.
-            # Trusted verification and additional repair forms are wired later.
+            # The operator-confirmed fixed endpoint is the installation
+            # identity. Repair engines separately verify live mode/presence.
+            bound = binding_valid(self.config)
             self.bridge = RepairsBridge(self.hass, self.entry_id, self.startup,
-                                        automatic=self.automatic)
+                automatic=self.automatic,
+                verify_power_controller=self.verify_controller if bound else None,
+                verify_settings_power=self.verify_settings_power if bound else None)
             self.automatic.start()
             self.task = asyncio.create_task(self._run())
         except BaseException:

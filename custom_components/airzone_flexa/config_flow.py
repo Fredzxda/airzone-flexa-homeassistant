@@ -1,11 +1,63 @@
-"""Development configuration flow; installation intentionally blocked."""
+"""Native read-only connection validation and explicit new installation flow."""
+import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.helpers import selector
+
+from .command_manager import TransportError
+from .installation import endpoint_identity, validate_connection, authorize_new
+from .modbus_client import ModbusTransport
+from .runtime import RuntimeConfig
+from .verified_store import StorageError
 
 
 class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
-    """Reserve the configuration flow until runtime is ready."""
-
     VERSION = 1
 
+    def _form(self, *, errors=None):
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({
+            vol.Required("host"): str,
+            vol.Required("port", default=502): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+            vol.Required("device_id", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=247)),
+            vol.Required("zones"): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[str(z) for z in range(1, 7)], multiple=True)),
+            vol.Optional("switch_id"): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="switch")),
+            vol.Required("confirmed_new", default=False): bool,
+        }), errors=errors)
+
     async def async_step_user(self, user_input=None):
-        return self.async_abort(reason="development_only")
+        if user_input is None:
+            return self._form()
+        if user_input.get("confirmed_new") is not True:
+            return self._form(errors={"confirmed_new": "confirmation_required"})
+        try:
+            from ipaddress import ip_address
+            host = ip_address(user_input["host"].strip()).compressed
+            port, device_id = user_input["port"], user_input["device_id"]
+            zones = tuple(sorted(int(z) for z in user_input["zones"]))
+            switch_id = user_input.get("switch_id") or None
+            controller_id = endpoint_identity(host, port, device_id)
+            config = RuntimeConfig(controller_id, host, zones, switch_id, port, device_id)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return self._form(errors={"base": "invalid_configuration"})
+        await self.async_set_unique_id(controller_id)
+        self._abort_if_unique_id_configured()
+        if switch_id is not None:
+            state = self.hass.states.get(switch_id)
+            if state is None or state.state != "on":
+                return self._form(errors={"switch_id": "switch_not_on"})
+        transport = ModbusTransport(host, port=port, device_id=device_id, gap=.2)
+        try:
+            await validate_connection(transport, zones)
+        except (TransportError, OSError, TimeoutError, ValueError):
+            return self._form(errors={"base": "cannot_validate"})
+        finally:
+            transport.close()
+        try:
+            token = await authorize_new(self.hass, config, confirmed=True)
+        except (StorageError, OSError):
+            return self._form(errors={"base": "storage_unavailable"})
+        return self.async_create_entry(title=f"Airzone Flexa ({host})", data={
+            "controller_id": controller_id, "host": host, "port": port,
+            "device_id": device_id, "zones": list(zones), "switch_id": switch_id,
+            "read_mode": "burst", "provision_token": token})

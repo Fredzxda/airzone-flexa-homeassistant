@@ -1,13 +1,29 @@
 {
   "config": {
-    "abort": {
-      "development_only": "This development version is not ready for installation."
-    },
     "step": {
       "user": {
         "title": "Airzone Flexa",
-        "description": "Development version. Installation unavailable."
+        "description": "Enter the fixed IP of the Modbus gateway and the zones physically connected to this controller. Confirm that this is a new native integration, not a replacement for a config entry with recovery obligations. If using a power switch, ensure it is ON and belongs to this Flexa. Connection validation only reads registers. The legacy controller does not expose a verified hardware serial number; identity is bound to the confirmed network endpoint.",
+        "data": {
+          "host": "Fixed IP address",
+          "port": "TCP port",
+          "device_id": "Modbus device ID",
+          "zones": "Configured zones",
+          "switch_id": "Power switch (optional)",
+          "confirmed_new": "I confirm this new installation and the physical controller/switch binding"
+        }
       }
+    },
+    "error": {
+      "confirmation_required": "Explicit confirmation is required.",
+      "invalid_configuration": "Invalid fixed IP, device ID or zone configuration.",
+      "switch_not_on": "The selected switch must be ON. No command was sent.",
+      "cannot_validate": "Connection, configured zones or operating mode could not be verified.",
+      "storage_unavailable": "Could not persist new installation authorization."
+    },
+    "abort": {
+      "already_configured": "This controller endpoint is already configured.",
+      "already_in_progress": "Configuration for this controller is already in progress."
     }
   },
   "issues": {

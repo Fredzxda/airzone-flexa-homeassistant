@@ -4,11 +4,21 @@
 async def async_setup_entry(hass, entry):
     from homeassistant.exceptions import ConfigEntryNotReady
     from .runtime import AirzoneRuntime, RuntimeConfig
+    from .installation import provision_once
+    from .verified_store import StorageError
 
     try:
         config = RuntimeConfig.from_entry(entry)
     except (ValueError, KeyError, TypeError, AttributeError) as err:
         raise ConfigEntryNotReady("Airzone entry has no validated controller configuration") from err
+    token = entry.data.get("provision_token")
+    if token is not None:
+        try:
+            await provision_once(hass, entry.entry_id, config, token)
+        except (StorageError, ValueError, OSError) as err:
+            # Claimed provisioning is not retried. The next setup routes
+            # any incomplete journals through recovery, not initialization.
+            raise ConfigEntryNotReady("Initial journal provisioning incomplete") from err
     runtime = AirzoneRuntime(hass, entry.entry_id, config)
     await runtime.start()
     entry.runtime_data = runtime

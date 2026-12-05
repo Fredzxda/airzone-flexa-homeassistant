@@ -472,3 +472,7 @@ independent electrical owners still require broader recovery.
 ### Config-entry runtime lifecycle
 
 The real-storage suite now constructs the production runtime with isolated HA storage and an injected physical transport. It covers normal startup, burst polling, blocked missing inventory without implicit provisioning, config-entry setup/unload, persistence and rejection of an unbound identity or unit polling. The configuration flow remains deliberately disabled; identity verification, native repair routing, entity platforms and notifications are not yet wired. No physical deployment is authorized.
+
+### Native configuration
+
+The configuration flow validates a fixed IP/port/device binding and configured zones using read-only Modbus reads. A confirmed optional switch must already be ON. One-use durable provisioning tickets bind the exact scope and claim the config entry before creating journals; interrupted initialization and later loss never recreate an existing installation. Tests cover ticket reuse, interrupted claim, read-only validation and the native form. The controller identity is operator-confirmed network binding, not a verified serial number; native repair engines still independently verify live mode/presence.

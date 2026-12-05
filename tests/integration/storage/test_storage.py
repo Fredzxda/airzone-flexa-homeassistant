@@ -15,6 +15,9 @@ from homeassistant.util.file import WriteError
 from unittest.mock import patch
 from custom_components.airzone_flexa.verified_store import StorageError, VerifiedStore
 from custom_components.airzone_flexa.runtime import AirzoneRuntime, RuntimeConfig
+from custom_components.airzone_flexa.installation import (
+    endpoint_identity, binding_valid, validate_connection, authorize_new, provision_once)
+from custom_components.airzone_flexa.config_flow import AirzoneFlexaConfigFlow
 from custom_components.airzone_flexa import async_setup_entry, async_unload_entry
 from types import SimpleNamespace
 from custom_components.airzone_flexa.journal_inventory import JournalInventory, JOURNALS
@@ -5997,3 +6000,73 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConfigEntryNotReady):
             await async_setup_entry(self.hass, entry)
         self.assertFalse(self.inventory(self.hass)._store("inventory").path.exists())
+
+    def bound_runtime_config(self):
+        host = "192.168.1.94"
+        return RuntimeConfig(endpoint_identity(host, 502, 1), host, (1,))
+
+    async def test_native_installation_authorization_is_consumed_once(self):
+        config = self.bound_runtime_config()
+        self.assertTrue(binding_valid(config))
+        with self.assertRaises(ValueError):
+            await authorize_new(self.hass, config)
+        token = await authorize_new(self.hass, config, confirmed=True)
+        self.assertTrue(await provision_once(self.hass, self.entry_id, config, token))
+        inventory = JournalInventory(self.hass, self.entry_id, controller_id=config.controller_id)
+        await inventory.validate()
+        self.assertFalse(await provision_once(self.hass, self.entry_id, config, token))
+        with self.assertRaises(StorageError):
+            await provision_once(self.hass, "different_entry", config, token)
+        for suffix in ("inventory", *JOURNALS):
+            await asyncio.to_thread(inventory._store(suffix).path.unlink)
+        self.assertFalse(await provision_once(self.hass, self.entry_id, config, token))
+        self.assertFalse(inventory._store("inventory").path.exists())
+
+    async def test_native_installation_interrupted_provisioning_never_restarts(self):
+        config = self.bound_runtime_config()
+        token = await authorize_new(self.hass, config, confirmed=True)
+        with patch.object(JournalInventory, "provision_new",
+                          side_effect=StorageError("Interrupted initialization")):
+            with self.assertRaises(StorageError):
+                await provision_once(self.hass, self.entry_id, config, token)
+        self.assertFalse(await provision_once(self.hass, self.entry_id, config, token))
+        self.assertFalse(self.inventory(self.hass)._store("inventory").path.exists())
+
+    async def test_native_installation_connection_validation_is_read_only(self):
+        bus = self.runtime_bus()
+        await validate_connection(bus, (1,))
+        self.assertEqual(bus.reads, [(9, 1), (0, 1)])
+        self.assertEqual(bus.writes, [])
+        with self.assertRaises(ValueError):
+            await validate_connection(bus, (1, 2))
+        bus.words[0] = 2
+        with self.assertRaises(ValueError):
+            await validate_connection(bus, (1,))
+        self.assertEqual(bus.writes, [])
+        self.assertFalse(binding_valid(self.runtime_config()))
+
+    async def test_native_configuration_flow_creates_bound_one_use_authority(self):
+        from unittest.mock import AsyncMock, Mock
+        flow = AirzoneFlexaConfigFlow()
+        flow.hass = self.hass
+        flow.async_set_unique_id = AsyncMock()
+        flow._abort_if_unique_id_configured = Mock()
+        flow.async_create_entry = Mock(side_effect=lambda **kw: kw)
+        flow.async_show_form = Mock(side_effect=lambda **kw: kw)
+        bus = self.runtime_bus()
+        data = {"host": "192.168.1.94", "port": 502, "device_id": 1,
+                "zones": ["1"], "confirmed_new": False}
+        with patch("custom_components.airzone_flexa.config_flow.ModbusTransport", return_value=bus):
+            result = await flow.async_step_user(data)
+            self.assertEqual(result["errors"], {"confirmed_new": "confirmation_required"})
+            self.assertEqual(bus.reads, [])
+            result = await flow.async_step_user({**data, "confirmed_new": True})
+        config = RuntimeConfig.from_entry(SimpleNamespace(
+            unique_id=result["data"]["controller_id"], data=result["data"]))
+        self.assertTrue(binding_valid(config))
+        self.assertTrue(bus.closed)
+        self.assertEqual(bus.writes, [])
+        self.assertTrue(await provision_once(self.hass, self.entry_id, config,
+                                            result["data"]["provision_token"]))
+        self.assertFalse(await provision_once(self.hass, self.entry_id, config,
+                                             result["data"]["provision_token"]))
