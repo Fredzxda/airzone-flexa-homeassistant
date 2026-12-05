@@ -256,11 +256,12 @@ class GlobalRecoveryRecord:
             raise ValueError("Unsupported global recovery version")
         if (data["phase"] not in ("archived", "power_confirmed", "reconstructing",
                                   "reconstructed", "settings_approved", "settings_restoring",
-                                  "settings_verified", "retiring", "obligations_reconciled", "retirement_rechecking")
+                                  "settings_verified", "retiring", "obligations_reconciled", "retirement_rechecking",
+                                  "releasing")
                 or ("power_confirmation" in data) != (data["phase"] != "archived")
                 or ("settings_approval" in data) != (data["phase"] in (
                     "settings_approved", "settings_restoring", "settings_verified",
-                    "retiring", "obligations_reconciled", "retirement_rechecking"))):
+                    "retiring", "obligations_reconciled", "retirement_rechecking", "releasing"))):
             raise ValueError("Unsupported global recovery phase")
         if (("retirement_resume_phase" in data) != (data["phase"] == "retirement_rechecking")
                 or (data["phase"] == "retirement_rechecking" and
@@ -354,7 +355,7 @@ class GlobalRecoveryRecord:
                         or any(c not in "0123456789abcdef" for c in proof["power_digest"])))):
                 raise ValueError("Invalid global electrical confirmation")
         if data["phase"] in ("settings_approved", "settings_restoring", "settings_verified",
-                             "retiring", "obligations_reconciled", "retirement_rechecking"):
+                             "retiring", "obligations_reconciled", "retirement_rechecking", "releasing"):
             self._validate_approval(data["settings_approval"], scope)
         revision = data.get("settings_revision", 0)
         history = data.get("settings_history", [])
@@ -379,7 +380,7 @@ class GlobalRecoveryRecord:
         if ("retirement_approval" in data) != bool(late_history):
             raise ValueError("Missing or unexpected frozen retirement approval")
         if late_history:
-            if (data["phase"] not in ("retiring", "obligations_reconciled", "retirement_rechecking")
+            if (data["phase"] not in ("retiring", "obligations_reconciled", "retirement_rechecking", "releasing")
                     or data["retirement_approval"] != late_history[0]["approval"]):
                 raise ValueError("Invalid frozen retirement approval")
             self._validate_approval(data["retirement_approval"], scope)
@@ -539,6 +540,18 @@ class GlobalRecoveryRecord:
         await self.store.async_save(updated)
         if await self.load() != updated:
             raise StorageError("Global retirement phase unverified")
+        return updated
+
+    async def begin_release(self, expected):
+        """Freeze final verified evidence before releasing either hold."""
+        if expected["phase"] != "obligations_reconciled" or await self.load() != expected:
+            raise RepairError("Global release phase changed")
+        updated = {**expected, "phase": "releasing"}
+        self._validate(updated)
+        strict = self.startup.inventory._store("global_recovery", require_existing=True)
+        await strict.replace_payload(updated, expected=expected)
+        if await self.load() != updated:
+            raise StorageError("Global release intent unverified")
         return updated
 
     async def begin_peer_repair(self, expected, diagnosis, *, advance=None):

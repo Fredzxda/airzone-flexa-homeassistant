@@ -27,6 +27,7 @@ from custom_components.airzone_flexa.global_journal_reconstruction import Global
 from custom_components.airzone_flexa.global_settings_review import GlobalSettingsReview
 from custom_components.airzone_flexa.global_settings_restoration import GlobalSettingsRestoration
 from custom_components.airzone_flexa.global_obligation_retirement import GlobalObligationRetirement
+from custom_components.airzone_flexa.global_recovery_release import GlobalRecoveryRelease
 from custom_components.airzone_flexa.global_settings_revision import GlobalSettingsRevision
 from custom_components.airzone_flexa.global_evidence_revision import GlobalEvidenceRevision
 from custom_components.airzone_flexa.global_retirement_recheck import GlobalRetirementRecheck
@@ -5776,3 +5777,116 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await archive.load())["evidence_history"], [original])
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)
+
+    async def global_release_fixture(self, *, saved_approval=False):
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=saved_approval)
+        await retirement.retire(await retirement.preview(), confirmed=True)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        return startup, bus, switch, original, GlobalRecoveryRelease(startup, verify)
+
+    async def test_global_release_returns_to_degraded_and_preserves_complete_archive(self):
+        startup, bus, switch, original, release = await self.global_release_fixture(
+            saved_approval=True)
+        before = await release.record.load()
+        incident = await startup.incidents.snapshot()
+        preview = await release.preview()
+        self.assertEqual(preview.expected_status, "degraded")
+        with self.assertRaises(RepairError):
+            await release.release(preview)
+        self.assertEqual(await release.release(preview, confirmed=True), "degraded")
+        self.assertFalse(startup.manager.suspended)
+        self.assertFalse(await startup.inventory.global_recovery_active())
+        self.assertIsNone(await release.record.load())
+        self.assertEqual(await release._archive_store(before).async_load(),
+                         {**before, "phase": "releasing"})
+        self.assertEqual(await startup.incidents.snapshot(), incident)
+        self.assertTrue(startup.inventory.is_ready_manifest(await self.disk_data("inventory")))
+        self.assertTrue((await startup.journal.raw_marker())["incoherent"])
+        self.assertFalse(startup.power.switch_health.can_restart(startup.power.clock()))
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+        startup, bus, switch = self.strict_startup()
+        self.assertEqual(await startup.run(), "degraded")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_release_refuses_stale_settings_or_new_pending_on(self):
+        startup, bus, switch, original, release = await self.global_release_fixture()
+        before = await release.record.load()
+        preview = await release.preview()
+        bus.words[259] = 231
+        with self.assertRaises(RepairError):
+            await release.release(preview, confirmed=True)
+        bus.words[259] = 220
+        await startup.journal.store.async_save({"pending": True, "switch_id": self.switch_id})
+        with self.assertRaises(RepairError):
+            await release.release(preview, confirmed=True)
+        self.assertEqual(await release.record.load(), before)
+        self.assertIsNone(await release._archive_store(before).async_load())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+
+    async def test_global_release_resumes_after_interrupted_archive_or_manifest(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        for fail_at in range(1, 4):
+            with self.subTest(fail_at=fail_at):
+                self.entry_id = f"release_fault_{fail_at}"
+                startup, bus, switch, original, release = await self.global_release_fixture()
+                before = await release.record.load()
+                writes = []
+                def fail_save(path, *args, **kwargs):
+                    writes.append(str(path))
+                    if len(writes) == fail_at:
+                        raise WriteError("Interrupted final release")
+                    return write_utf8_file_atomic(path, *args, **kwargs)
+                with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                           side_effect=fail_save):
+                    with self.assertRaises(StorageError):
+                        await release.release(await release.preview(), confirmed=True)
+                self.assertEqual(len(writes), fail_at)
+                self.assertTrue(await startup.inventory.global_recovery_active())
+                self.assertTrue(startup.manager.suspended)
+                words = dict(bus.words)
+                startup, bus, switch = self.strict_startup()
+                bus.words.update(words)
+                switch.entity_id = self.switch_id
+                self.assertEqual(await startup.run(), "global_recovery")
+                async def verify(owner):
+                    return owner is startup.manager.repair_owner
+                release = GlobalRecoveryRelease(startup, verify)
+                self.assertEqual(await release.release(await release.preview(), confirmed=True),
+                                 "degraded")
+                self.assertEqual(await release._archive_store(before).async_load(),
+                                 {**before, "phase": "releasing"})
+                self.assertFalse(startup.manager.suspended)
+                self.assertEqual(switch.calls, [])
+
+    async def test_global_release_resumes_after_active_hold_removal_failure(self):
+        startup, bus, switch, original, release = await self.global_release_fixture()
+        before = await release.record.load()
+        # Last step fails after both the archive and ready manifest are durable.
+        with patch.object(VerifiedStore, "remove_expected",
+                          side_effect=StorageError("Interrupted active hold removal")):
+            with self.assertRaises(StorageError):
+                await release.release(await release.preview(), confirmed=True)
+        self.assertTrue(startup.manager.suspended)
+        self.assertTrue(await startup.inventory.global_recovery_active())
+        self.assertTrue(startup.inventory.is_ready_manifest(await self.disk_data("inventory")))
+        self.assertEqual(await release._archive_store(before).async_load(),
+                         {**before, "phase": "releasing"})
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        release = GlobalRecoveryRelease(startup, verify)
+        preview = await release.preview()
+        self.assertTrue(preview.inventory_ready)
+        self.assertTrue(preview.archived)
+        self.assertEqual(await release.release(preview, confirmed=True), "degraded")
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])

@@ -5,6 +5,7 @@ All access to these keys must go through the owning adapter, serialized by runti
 """
 import asyncio
 import json
+import os
 from pathlib import Path
 
 from homeassistant.core import CoreState
@@ -164,6 +165,45 @@ class VerifiedStore:
                 await self._save_payload(data)
             else:
                 raise StorageError(f"Journal already exists: {self.key}")
+
+    def _remove_expected(self, expected):
+        if _canonical(self._read_disk()) != _canonical(expected):
+            raise StorageError(f"Journal evidence changed: {self.key}")
+        try:
+            self.path.unlink()
+            # Persist removal of the active hold after the archive and
+            # ready inventory have already been verified on disk.
+            descriptor = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        except OSError as err:
+            raise TemporaryStorageError(f"Journal removal not confirmed: {self.key}") from err
+        if self.path.exists():
+            raise StorageError(f"Journal removal not confirmed: {self.key}")
+
+    async def remove_expected(self, *, expected):
+        """Remove only a verified, explicitly retired strict journal."""
+        if not self.require_existing or not isinstance(expected, dict):
+            raise StorageError("Strict journal and original payload required")
+        async with self.lock:
+            self.require_writable()
+            task = asyncio.ensure_future(self.hass.async_add_executor_job(
+                self._remove_expected, expected))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                while not task.done():
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not task.cancelled():
+                    task.exception()
+                raise
 
     async def _save_payload(self, data, *, previous_json=_UNKNOWN):
         if not isinstance(data, dict):
