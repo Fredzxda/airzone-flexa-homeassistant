@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration validated at `f65f463`; obligation retirement validated at `0e60a9c`; explicit settings approval revision validated at `b45de1b`; pre-reconstruction evidence revision validated at `e3664c7`; compatible settings recheck after retirement begins validated at `a9e10b1`; incompatible late approval revision validated at `5bb2caa`; deterministic late peer repair validated at `fa86a2f`; explicit partial-retirement roll-forward implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration validated at `f65f463`; obligation retirement validated at `0e60a9c`; explicit settings approval revision validated at `b45de1b`; pre-reconstruction evidence revision validated at `e3664c7`; compatible settings recheck after retirement begins validated at `a9e10b1`; incompatible late approval revision validated at `5bb2caa`; deterministic late peer repair validated at `fa86a2f`; explicit partial-retirement roll-forward implemented at `e961d7a`; active roll-forward settings recheck/revision implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -113,8 +113,11 @@ whose required state is unambiguous. Explicit roll-forward can resolve ambiguous
 without claiming to know their prior state. It rechecks current approved
 settings before every write, archives preimages and continuation intent,
 completes the incident receipt before retiring either settings snapshot,
-and resumes the original retirement. Next: live drift during active
-roll-forward, changed readable evidence/scope, lost global record recovery and final
+and resumes the original retirement. Active roll-forward now supports explicit recheck or incompatible settings
+revision without rewriting peer intent, with a durable recheck hold and frozen
+retirement receipt authority. Register restoration requires a reconstructed
+matching electrical marker and unchanged peer observations. Next: changed
+readable evidence/scope, additional damage during active repair, lost global record recovery and final
 archive/release, then native UI routing.
 This remains a development-only increment without completion/retirement.
 

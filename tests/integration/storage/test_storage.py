@@ -31,6 +31,7 @@ from custom_components.airzone_flexa.global_settings_revision import GlobalSetti
 from custom_components.airzone_flexa.global_evidence_revision import GlobalEvidenceRevision
 from custom_components.airzone_flexa.global_retirement_recheck import GlobalRetirementRecheck
 from custom_components.airzone_flexa.global_late_peer_repair import GlobalLatePeerRepair
+from custom_components.airzone_flexa.global_active_peer_settings import GlobalActivePeerSettings
 from custom_components.airzone_flexa.automatic_recovery import AutomaticRecovery
 from custom_components.airzone_flexa.repair_settings import RepairError
 from custom_components.airzone_flexa.command_manager import TransportError
@@ -5089,5 +5090,137 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await startup.journal.raw_marker())["incoherent"])
         await retirement.retire(await retirement.preview(), confirmed=True)
         self.assertEqual((await retirement.record.load())["phase"], "obligations_reconciled")
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def active_roll_forward_fixture(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, retirement = await self.global_retirement_fixture(
+            saved_approval=True)
+        def fail_checkpoint(path, *args, **kwargs):
+            if str(path).endswith(".checkpoint"):
+                raise WriteError("Interrupted retirement")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await retirement.retire(await retirement.preview(), confirmed=True)
+        await asyncio.to_thread(startup.checkpoints.store.path.unlink)
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalLatePeerRepair(startup, verify)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic",
+                   side_effect=fail_checkpoint):
+            with self.assertRaises(StorageError):
+                await engine.repair_peers(await engine.preview(roll_forward=True), confirmed=True)
+        before = await engine.record.load(allow_peer_repair=True)
+        self.assertIn("advance", before["peer_repair"])
+        return startup, bus, switch, original, before, GlobalActivePeerSettings(startup, verify)
+
+    async def test_active_peer_compatible_drift_restores_same_approval(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        incidents = await startup.incidents.snapshot()
+        bus.words[259] = 231
+        preview = await engine.settings_preview()
+        self.assertFalse(preview.incompatible)
+        with self.assertRaises(RepairError):
+            await engine.approve_settings(preview, source="live", confirmed=True)
+        await engine.approve_settings(preview, source="resume", confirmed=True)
+        pending = await engine.record.load(allow_peer_repair=True)
+        self.assertTrue(pending["peer_settings_recheck"])
+        self.assertEqual(pending["settings_approval"], before["settings_approval"])
+        self.assertEqual(pending["peer_repair"], before["peer_repair"])
+        with self.assertRaises(RepairError):
+            await engine.preview()
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertFalse(startup.checkpoints.store.path.exists())
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["phase"], "retiring")
+        self.assertEqual(result["evidence"], original["evidence"])
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_peer_incompatible_mode_revision_preserves_retirement_receipt(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        incidents = await startup.incidents.snapshot()
+        bus.words[0] = 1
+        preview = await engine.settings_preview()
+        self.assertTrue(preview.incompatible)
+        chosen = (ZoneSettings(1, 180, 300, 240, 1),)
+        await engine.approve_settings(preview, source="custom", settings=chosen, confirmed=True)
+        pending = await engine.record.load(allow_peer_repair=True)
+        self.assertEqual(pending["retirement_approval"], before["settings_approval"])
+        self.assertEqual(pending["settings_history"][0]["approval"], before["settings_approval"])
+        self.assertEqual(pending["peer_repair"], before["peer_repair"])
+        self.assertEqual(bus.words[259], 220)
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalActivePeerSettings(startup, verify)
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        result = await engine.record.load()
+        self.assertEqual(result["settings_approval"]["settings"], [asdict(z) for z in chosen])
+        self.assertEqual(result["retirement_approval"], before["settings_approval"])
+        self.assertEqual(await startup.incidents.snapshot(), incidents)
+        self.assertEqual(bus.words[259], 240)
+        self.assertEqual(bus.words[0], 1)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_peer_settings_failed_completion_resumes_without_writes(self):
+        from homeassistant.helpers.storage import write_utf8_file_atomic
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        bus.words[259] = 231
+        await engine.approve_settings(await engine.settings_preview(), source="resume", confirmed=True)
+        pending = await engine.record.load(allow_peer_repair=True)
+        def fail_save(path, *args, **kwargs):
+            if str(path).endswith(".global_recovery"):
+                raise WriteError("Interrupted settings verification")
+            return write_utf8_file_atomic(path, *args, **kwargs)
+        with patch("homeassistant.helpers.storage.write_utf8_file_atomic", side_effect=fail_save):
+            with self.assertRaises(StorageError):
+                await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        self.assertEqual(await engine.record.load(allow_peer_repair=True), pending)
+        self.assertEqual(bus.words[259], 220)
+        words = dict(bus.words)
+        startup, bus, switch = self.strict_startup()
+        bus.words.update(words)
+        switch.entity_id = self.switch_id
+        self.assertEqual(await startup.run(), "global_recovery")
+        async def verify(owner):
+            return owner is startup.manager.repair_owner
+        engine = GlobalActivePeerSettings(startup, verify)
+        calls = []
+        write = bus.write
+        async def track(address, value):
+            calls.append(address)
+            await write(address, value)
+        bus.write = track
+        await engine.restore_settings(await engine.settings_preview(), confirmed=True)
+        self.assertEqual(calls, [])
+        await engine.repair_peers(await engine.preview(), confirmed=True)
+        self.assertEqual(switch.calls, [])
+        self.assertTrue(startup.manager.suspended)
+
+    async def test_active_peer_settings_refuses_changed_evidence(self):
+        startup, bus, switch, original, before, engine = await self.active_roll_forward_fixture()
+        bus.words[259] = 231
+        preview = await engine.settings_preview()
+        await engine.approve_settings(preview, source="resume", confirmed=True)
+        pending = await engine.record.load(allow_peer_repair=True)
+        preview = await engine.settings_preview()
+        await asyncio.to_thread(startup.journal.store.path.unlink)
+        with self.assertRaises(RepairError):
+            await engine.restore_settings(preview, confirmed=True)
+        self.assertEqual(await engine.record.load(allow_peer_repair=True), pending)
+        self.assertEqual(bus.words[259], 231)
         self.assertEqual(switch.calls, [])
         self.assertTrue(startup.manager.suspended)

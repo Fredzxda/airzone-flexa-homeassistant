@@ -54,7 +54,8 @@ class GlobalRecoveryRecord:
         if not isinstance(history, list) or len(history) > MAX_EVIDENCE_REVISIONS:
             raise ValueError("Invalid global evidence history")
         current = {key: value for key, value in data.items()
-                   if key not in ("evidence_history", "peer_repair", "peer_repair_history")}
+                   if key not in ("evidence_history", "peer_repair", "peer_repair_history",
+                                  "peer_settings_recheck")}
         self._validate_snapshot(current)
         total = 0
         for snapshot in [*history, current]:
@@ -77,6 +78,10 @@ class GlobalRecoveryRecord:
         active = data.get("peer_repair")
         if "peer_repair" in data and active is None:
             raise ValueError("Invalid active peer repair")
+        if "peer_settings_recheck" in data and (
+                data["peer_settings_recheck"] is not True or not isinstance(active, dict)
+                or "advance" not in active or current["phase"] != "retiring"):
+            raise ValueError("Invalid active peer settings recheck")
         for entry in [*repairs, *([] if active is None else [active])]:
             completed = entry is not active
             fields = {"phase", "token", "evidence"}
@@ -410,8 +415,42 @@ class GlobalRecoveryRecord:
             raise StorageError("Peer repair intent unverified")
         return updated
 
+    async def begin_peer_settings_recheck(self, expected, approval, *, replace=False):
+        """Keep the original peer intent and freeze its retirement receipt."""
+        if (expected["phase"] != "retiring" or "advance" not in expected.get("peer_repair", {})
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active retirement continuation changed")
+        previous = expected["settings_approval"]
+        if replace is not True and approval != previous:
+            raise RepairError("Existing approval must be preserved")
+        revision = expected.get("settings_revision", 0)
+        history = list(expected.get("settings_history", []))
+        updated = {**expected, "peer_settings_recheck": True,
+                   "settings_revision": revision + 1, "settings_history": history,
+                   "settings_approval": approval}
+        if replace is True:
+            history.append({"revision": revision, "phase": "retiring", "approval": previous})
+            updated["retirement_approval"] = expected.get("retirement_approval", previous)
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Active peer settings approval unverified")
+        return updated
+
+    async def finish_peer_settings_recheck(self, expected):
+        if (expected.get("peer_settings_recheck") is not True
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active peer settings recheck changed")
+        updated = dict(expected)
+        del updated["peer_settings_recheck"]
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Active peer settings recheck unverified")
+        return updated
+
     async def finish_peer_repair(self, expected, results):
-        if ("peer_repair" not in expected
+        if ("peer_settings_recheck" in expected or "peer_repair" not in expected
                 or await self.load(allow_peer_repair=True) != expected):
             raise RepairError("Global peer repair state changed")
         updated = dict(expected)

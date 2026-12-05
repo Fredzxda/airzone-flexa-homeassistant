@@ -24,6 +24,7 @@ class LatePeerPreview:
     actions: tuple[tuple[str, str], ...]
     power: object
     roll_forward: bool = False
+    settings_revision: int = 0
 
 
 class GlobalLatePeerRepair(GlobalObligationRetirement):
@@ -111,6 +112,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
         if (record is None or record["phase"] not in PEER_REPAIR_PHASES
                 or record["scope"] != self.record.inspector.scope()):
             raise RepairError("Reconstructed global scope required")
+        if record.get("peer_settings_recheck"):
+            raise RepairError("Complete active peer settings recheck first")
         if "peer_repair" in record:
             roll_forward = "advance" in record["peer_repair"]
         if roll_forward and record["phase"] != "retiring":
@@ -129,7 +132,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
             raise RepairError("Late peer evidence changed")
         return record, diagnosis, choices, LatePeerPreview(record["recovery_id"],
             record["phase"], len(record.get("peer_repair_history", [])), diagnosis.token,
-            "peer_repair" in record, actions, physical, roll_forward)
+            "peer_repair" in record, actions, physical, roll_forward,
+            record.get("settings_revision", 0))
 
     async def preview(self, *, roll_forward=False):
         async with self._owned() as (owner, _):
