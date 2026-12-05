@@ -1,7 +1,7 @@
 # Native integration roadmap
 
-Updated 2026-12-04. Baseline: `fa86a2f` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 177 real-storage
+Updated 2026-12-05. Baseline: `0c80976` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 184 real-storage
 integration tests; HACS and hassfest passed. See [integration tests](integration-tests.md)
 for implemented behavior and limitations.
 
@@ -19,7 +19,7 @@ or verified on physical hardware.
 - [x] Bounded automatic retry of transient failures.
 - [x] Reuse settings from a checkpoint associated with a previous switch.
 - [x] Persistent multiple-incident handling and priority coordination (component scope validated at `4082968`; one electrical owner and one deferred settings owner, plus independent history-loss hold; combined damage and repeated electrical identity changes remain Priority 3).
-- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration validated at `f65f463`; obligation retirement validated at `0e60a9c`; explicit settings approval revision validated at `b45de1b`; pre-reconstruction evidence revision validated at `e3664c7`; compatible settings recheck after retirement begins validated at `a9e10b1`; incompatible late approval revision validated at `5bb2caa`; deterministic late peer repair validated at `fa86a2f`; explicit partial-retirement roll-forward implemented at `e961d7a`; active roll-forward settings recheck/revision implemented, pending CI).
+- [ ] Combined journal damage and global recovery (read-only five-journal diagnostic validated at `834a7ce`; independent archival record and startup hold validated at `2b5d623`; manual electrical confirmation validated at `f1b46bf`; guarded reconstruction validated at `29c3614`; global settings selection and durable approval validated at `1ae0445`; guarded register restoration validated at `f65f463`; obligation retirement validated at `0e60a9c`; explicit settings approval revision validated at `b45de1b`; pre-reconstruction evidence revision validated at `e3664c7`; compatible settings recheck after retirement begins validated at `a9e10b1`; incompatible late approval revision validated at `5bb2caa`; deterministic late peer repair validated at `fa86a2f`; explicit partial-retirement roll-forward validated at `e961d7a`; active roll-forward settings recheck/revision validated at `0c80976`; nested active safety-journal repair implemented, pending CI).
 - [ ] Complete native Home Assistant Repairs workflows and routing.
 
 ## Priority 1 — Reuse prior-switch settings
@@ -116,8 +116,13 @@ completes the incident receipt before retiring either settings snapshot,
 and resumes the original retirement. Active roll-forward now supports explicit recheck or incompatible settings
 revision without rewriting peer intent, with a durable recheck hold and frozen
 retirement receipt authority. Register restoration requires a reconstructed
-matching electrical marker and unchanged peer observations. Next: changed
-readable evidence/scope, additional damage during active repair, lost global record recovery and final
+matching electrical marker and unchanged peer observations. Nested safety repair
+now breaks the dependency on settings verification when inventory/power is
+lost during an active peer intent. It archives new damage before rebuilding the
+manifest hold and conservative power marker, confirms physical prerequisites,
+and preserves settings and original intent; nested receipts allow repeat loss
+and invalidate stale previews. Known pending ON stays with startup. Next:
+additional non-safety peer damage, changed readable evidence/scope, lost global record recovery and final
 archive/release, then native UI routing.
 This remains a development-only increment without completion/retirement.
 

@@ -25,6 +25,7 @@ class LatePeerPreview:
     power: object
     roll_forward: bool = False
     settings_revision: int = 0
+    safety_revision: int = 0
 
 
 class GlobalLatePeerRepair(GlobalObligationRetirement):
@@ -53,18 +54,35 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
                     for name, value in baseline.items()}
         return {name: (value,) for name, value in baseline.items()}
 
-    def _actions(self, record, diagnosis, choices, *, roll_forward=False):
+    def _actions(self, record, diagnosis, choices, *, roll_forward=False,
+                 ignore_safety=()):
         active = record.get("peer_repair")
         original = {} if active is None else {j["name"]: j for j in active["evidence"]}
         actions = []
         advance = () if active is None else active.get("advance", ())
         for observed in diagnosis.journals:
             name = observed.name
+            if name in ignore_safety:
+                if name not in ("inventory", "power"):
+                    raise RepairError("Invalid safety repair scope")
+                continue
             store = self.record.inspector.stores[name]
             allowed = choices[name]
             damaged = observed.status in ("missing", "malformed")
             planned = active is not None and (
                 original[name]["status"] in ("missing", "malformed") or name in advance)
+            # The original intent stays immutable; a completed supplemental
+            # safety repair provides the new, exact digest for that peer.
+            repaired_digest = next((receipt["results"][name] for receipt in
+                reversed(active.get("safety_repairs", [])) if name in receipt["results"]),
+                None) if active is not None else None
+            if repaired_digest is not None:
+                if (observed.digest != repaired_digest or damaged
+                        or len(allowed) != 1
+                        or not _same_payload(store._decode(observed.raw), allowed[0])):
+                    raise RepairError("Safety peer changed after repair: " + name)
+                actions.append((name, "done" if planned else "preserve"))
+                continue
             if active is not None:
                 old = original[name]
                 was_damaged = old["status"] in ("missing", "malformed")
@@ -112,6 +130,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
         if (record is None or record["phase"] not in PEER_REPAIR_PHASES
                 or record["scope"] != self.record.inspector.scope()):
             raise RepairError("Reconstructed global scope required")
+        if "safety_repair" in record.get("peer_repair", {}):
+            raise RepairError("Complete active safety repair first")
         if record.get("peer_settings_recheck"):
             raise RepairError("Complete active peer settings recheck first")
         if "peer_repair" in record:
@@ -133,7 +153,8 @@ class GlobalLatePeerRepair(GlobalObligationRetirement):
         return record, diagnosis, choices, LatePeerPreview(record["recovery_id"],
             record["phase"], len(record.get("peer_repair_history", [])), diagnosis.token,
             "peer_repair" in record, actions, physical, roll_forward,
-            record.get("settings_revision", 0))
+            record.get("settings_revision", 0),
+            len(record.get("peer_repair", {}).get("safety_repairs", [])))
 
     async def preview(self, *, roll_forward=False):
         async with self._owned() as (owner, _):

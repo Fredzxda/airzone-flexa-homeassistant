@@ -51,6 +51,8 @@ class GlobalActivePeerSettings(GlobalLatePeerRepair):
                 or "advance" not in record.get("peer_repair", {})
                 or record["scope"] != self.record.inspector.scope()):
             raise RepairError("Active retirement continuation required")
+        if "safety_repair" in record["peer_repair"]:
+            raise RepairError("Complete active safety repair first")
         choices = self._choices(record)
         diagnosis = await self._inspect_owned()
         actions = self._actions(record, diagnosis, choices, roll_forward=True)

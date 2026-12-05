@@ -85,7 +85,8 @@ class GlobalRecoveryRecord:
         for entry in [*repairs, *([] if active is None else [active])]:
             completed = entry is not active
             fields = {"phase", "token", "evidence"}
-            if not isinstance(entry, dict) or set(entry) - {"advance"} != (
+            if not isinstance(entry, dict) or set(entry) - {
+                    "advance", "safety_repairs", "safety_repair"} != (
                     fields | {"results"} if completed else fields):
                 raise ValueError("Invalid peer repair evidence")
             if entry["phase"] not in PEER_REPAIR_PHASES or (
@@ -117,6 +118,36 @@ class GlobalRecoveryRecord:
                     raise ValueError("Invalid peer repair result")
             total += sum(len(base64.b64decode(j["bytes"], validate=True))
                          for j in entry["evidence"] if j["bytes"] is not None)
+            safety_history = entry.get("safety_repairs", [])
+            if not isinstance(safety_history, list) or len(safety_history) > MAX_EVIDENCE_REVISIONS:
+                raise ValueError("Invalid safety repair history")
+            pending_safety = entry.get("safety_repair")
+            if "safety_repair" in entry and (completed or not isinstance(pending_safety, dict)):
+                raise ValueError("Invalid active safety repair")
+            for safety in [*safety_history, *([] if pending_safety is None else [pending_safety])]:
+                fields = {"token", "evidence", "names"}
+                if not isinstance(safety, dict) or set(safety) != (
+                        fields if safety is pending_safety else fields | {"results"}):
+                    raise ValueError("Invalid safety repair evidence")
+                self._validate_snapshot({"version": 1, "recovery_id": current["recovery_id"],
+                    "phase": "archived", "scope": current["scope"],
+                    "token": safety["token"], "evidence": safety["evidence"]})
+                names = safety["names"]
+                if (not isinstance(names, list) or not names
+                        or any(name not in ("inventory", "power") for name in names)
+                        or names != [name for name in ("inventory", "power") if name in names]
+                        or any(j["status"] not in ("missing", "malformed")
+                               for j in safety["evidence"] if j["name"] in names)):
+                    raise ValueError("Invalid safety repair selection")
+                if safety is not pending_safety:
+                    results = safety["results"]
+                    if (not isinstance(results, dict) or set(results) != set(names)
+                            or any(not isinstance(d, str) or len(d) != 64
+                                   or any(c not in "0123456789abcdef" for c in d)
+                                   for d in results.values())):
+                        raise ValueError("Invalid safety repair results")
+                total += sum(len(base64.b64decode(j["bytes"], validate=True))
+                             for j in safety["evidence"] if j["bytes"] is not None)
             if total > MAX_INLINE_ARCHIVE_BYTES:
                 raise ValueError("Cumulative archive size exceeded")
         return data
@@ -415,9 +446,47 @@ class GlobalRecoveryRecord:
             raise StorageError("Peer repair intent unverified")
         return updated
 
+    async def begin_safety_repair(self, expected, diagnosis, names):
+        """Archive new safety-journal damage without replacing the active intent."""
+        active = expected.get("peer_repair")
+        if (not isinstance(active, dict) or "safety_repair" in active
+                or diagnosis.token is None
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active safety repair state changed")
+        updated = {**expected, "peer_repair": {**active, "safety_repair": {
+            "token": diagnosis.token, "names": list(names),
+            "evidence": capture_evidence(diagnosis)}}}
+        try:
+            self._validate(updated)
+        except ValueError as err:
+            raise RepairError("Safety repair archive bounds or format exceeded") from err
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Safety repair intent unverified")
+        return updated
+
+    async def finish_safety_repair(self, expected, results):
+        active = expected.get("peer_repair", {})
+        if ("safety_repair" not in active
+                or await self.load(allow_peer_repair=True) != expected):
+            raise RepairError("Active safety repair state changed")
+        peer = dict(active)
+        evidence = peer.pop("safety_repair")
+        peer["safety_repairs"] = [*peer.get("safety_repairs", []), {**evidence, "results": results}]
+        updated = {**expected, "peer_repair": peer}
+        if "settings_approval" in updated:
+            updated["settings_revision"] = expected.get("settings_revision", 0) + 1
+            updated["settings_history"] = expected.get("settings_history", [])
+        self._validate(updated)
+        await self.store.async_save(updated)
+        if await self.load(allow_peer_repair=True) != updated:
+            raise StorageError("Safety repair completion unverified")
+        return updated
+
     async def begin_peer_settings_recheck(self, expected, approval, *, replace=False):
         """Keep the original peer intent and freeze its retirement receipt."""
         if (expected["phase"] != "retiring" or "advance" not in expected.get("peer_repair", {})
+                or "safety_repair" in expected.get("peer_repair", {})
                 or await self.load(allow_peer_repair=True) != expected):
             raise RepairError("Active retirement continuation changed")
         previous = expected["settings_approval"]
@@ -439,6 +508,7 @@ class GlobalRecoveryRecord:
 
     async def finish_peer_settings_recheck(self, expected):
         if (expected.get("peer_settings_recheck") is not True
+                or "safety_repair" in expected.get("peer_repair", {})
                 or await self.load(allow_peer_repair=True) != expected):
             raise RepairError("Active peer settings recheck changed")
         updated = dict(expected)
@@ -451,6 +521,7 @@ class GlobalRecoveryRecord:
 
     async def finish_peer_repair(self, expected, results):
         if ("peer_settings_recheck" in expected or "peer_repair" not in expected
+                or "safety_repair" in expected.get("peer_repair", {})
                 or await self.load(allow_peer_repair=True) != expected):
             raise RepairError("Global peer repair state changed")
         updated = dict(expected)
