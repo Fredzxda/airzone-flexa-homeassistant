@@ -492,3 +492,7 @@ Diagnostic sensors and downloadable diagnostics reuse runtime samples and persis
 ### Remaining native repair routes
 
 Manual no-switch confirmation resumes the persisted coordinator under startup/maintenance ownership; cancellation verifies unchanged settings before clearing. Legacy-only and interrupted prepared checkpoints use explicit existing incident-based settings review (no new cut, archive before restoration). French HA language selects French notification messages. Real-storage tests exercise confirmation, cancellation refusal, both single-source reviews and French delivery. The component suite does not establish full frontend or physical behavior.
+
+### System suite
+
+The new system job runs Python 3.14, HA 2026.11 and pymodbus 3.12.1 with an independent loopback TCP server. It validates real protocol framing, six-zone runtime commands, 200 ms pacing, rejection without unit fallback, Tacto return, communication interruption and persistent restart behavior. This is separate from component storage tests. See tests/system/README.md for scope and remaining acceptance.

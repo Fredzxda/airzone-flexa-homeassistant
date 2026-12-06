@@ -1,0 +1,115 @@
+"""Independent, loopback-only six-zone Modbus TCP model for system tests.
+
+Implements MBAP framing and FC03/FC06, without pymodbus server internals.
+This is a protocol test double, not a physical Flexa thermal model.
+"""
+import asyncio
+import struct
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Request:
+    time: float
+    unit: int
+    function: int
+    address: int
+    argument: int
+
+
+class FlexaTCP:
+    def __init__(self):
+        self.words = {address: 0 for address in range(25)}
+        self.words.update({0: 0x8004, 9: 63})
+        for zone in range(1, 7):
+            base = 256 * zone
+            self.words.update({base + i: 0 for i in range(11)})
+            self.words.update({base: 0x806, base + 1: 180, base + 2: 300,
+                               base + 3: 210 + zone * 5, base + 4: int(zone == 1),
+                               base + 10: 200 + zone * 3})
+        self.requests = []
+        self.connections = set()
+        self.tasks = set()
+        self.server = None
+        self.online = True
+        self.reject_bursts = set()
+        self.drop_next = set()
+        self.ignore_writes = set()
+        self.unit = 1
+
+    async def start(self):
+        self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    def presence(self, zones):
+        self.words[9] = sum(1 << (z - 1) for z in zones)
+
+    async def close(self):
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+        for writer in tuple(self.connections):
+            writer.close()
+        if self.tasks:
+            await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+
+    async def _client(self, reader, writer):
+        self.connections.add(writer)
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            while True:
+                header = await reader.readexactly(7)
+                transaction, protocol, length, unit = struct.unpack(">HHHB", header)
+                if protocol != 0 or not 2 <= length <= 254:
+                    break
+                pdu = await reader.readexactly(length - 1)
+                if len(pdu) != 5:
+                    break
+                function, address, argument = struct.unpack(">BHH", pdu)
+                self.requests.append(Request(asyncio.get_running_loop().time(),
+                    unit, function, address, argument))
+                key = (function, address)
+                if not self.online or key in self.drop_next:
+                    self.drop_next.discard(key)
+                    break
+                response = self._respond(unit, function, address, argument)
+                writer.write(struct.pack(">HHHB", transaction, 0,
+                                         len(response) + 1, unit) + response)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except ConnectionError:
+                pass
+            self.connections.discard(writer)
+            self.tasks.discard(task)
+
+    def _respond(self, unit, function, address, argument):
+        def error(code):
+            return bytes((function | 0x80, code))
+        if unit != self.unit:
+            return error(11)
+        if function == 3:
+            if not 1 <= argument <= 125:
+                return error(3)
+            if argument > 1 and address in self.reject_bursts:
+                return error(2)
+            if any(a not in self.words for a in range(address, address + argument)):
+                return error(2)
+            return bytes((3, 2 * argument)) + struct.pack(
+                ">" + "H" * argument, *(self.words[a] for a in range(address, address + argument)))
+        if function == 6:
+            # Only known writable registers are allowed. Acknowledging a
+            # write without applying it models a failed hardware readback.
+            if address != 0 and not (address // 256 in range(1, 7)
+                                      and address % 256 in (0, 3)):
+                return error(2)
+            if address not in self.ignore_writes:
+                self.words[address] = argument
+            return struct.pack(">BHH", function, address, argument)
+        return error(1)
