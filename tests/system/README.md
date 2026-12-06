@@ -20,7 +20,13 @@ readback mismatch and persisted statistics/startup hold after restart.
 Tests force selected existing polling deadlines to avoid waiting full intervals;
 they do not change production intervals or introduce new polling.
 
-Remaining fixed milestone-4 coverage: full HA platform/flow lifecycle,
-fresh maintenance request wiring and electrical simulator (including interrupted
-recovery and requalification). This model is not a thermal/physical Flexa
+Electrical acceptance batch: real HA switch services drive the loopback power model.
+Tests verify the durable checkpoint and pending marker at OFF dispatch, all six
+zones restored after simulated reset, ON-only startup continuation, unconfirmed
+ON with verified degraded control, and passive electrical requalification.
+The 30-second switch gate and ordinary 15-second health polling remain real-time;
+only the electrical tests shorten TCP pacing and maintenance settle sleeps.
+The fresh recovery test currently invokes the durable coordinator directly.
+Remaining fixed milestone-4 coverage: full HA platform/flow lifecycle and
+fresh maintenance request wiring through the runtime/native interface. This model is not a thermal/physical Flexa
 emulator and cannot establish actual damper movement or RF timing.

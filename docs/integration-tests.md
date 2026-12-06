@@ -496,3 +496,7 @@ Manual no-switch confirmation resumes the persisted coordinator under startup/ma
 ### System suite
 
 The new system job runs Python 3.14, HA 2026.11 and pymodbus 3.12.1 with an independent loopback TCP server. It validates real protocol framing, six-zone runtime commands, 200 ms pacing, rejection without unit fallback, Tacto return, communication interruption and persistent restart behavior. This is separate from component storage tests. See tests/system/README.md for scope and remaining acceptance.
+
+### Electrical system tests
+
+The loopback simulator now models power OFF and reset-on-boot. The actual HA service registry and EntityPowerSwitch execute the simulated operations; the service callback inspects durable journal evidence at dispatch. Three system tests exercise fresh six-zone recovery, ON-only startup continuation and degraded-to-normal electrical requalification. Real qualification time (30 seconds) and ordinary probe interval (15 seconds) are retained; only recovery TCP pacing and settle delays are accelerated, with the requested delay durations asserted. Fresh maintenance currently invokes the durable coordinator directly; UI/runtime request wiring remains within milestone 4.

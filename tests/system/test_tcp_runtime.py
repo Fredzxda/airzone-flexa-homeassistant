@@ -1,6 +1,7 @@
 """Production Modbus transport + native runtime + real HA journals over TCP."""
 import asyncio
 from tempfile import TemporaryDirectory
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 
@@ -13,6 +14,9 @@ from custom_components.airzone_flexa.diagnostics import async_get_config_entry_d
 from custom_components.airzone_flexa.journal_inventory import JournalInventory
 from custom_components.airzone_flexa.modbus_client import ModbusTransport
 from custom_components.airzone_flexa.command_manager import TransportError
+from custom_components.airzone_flexa.power import PowerError
+from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint
+from custom_components.airzone_flexa.restoration import ZoneSettings
 from custom_components.airzone_flexa.runtime import AirzoneRuntime, RuntimeConfig
 from tests.fixtures.flexa_tcp import FlexaTCP
 
@@ -36,13 +40,25 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             while not condition():
                 await asyncio.sleep(.01)
 
-    async def runtime(self, *, provision=True):
+    async def runtime(self, *, provision=True, electrical=False):
         if provision:
-            await self.inventory.provision_new(switch_id=None, confirmed_new=True)
-        # Production defaults: real 200 ms gap, no mock transport or storage.
+            await self.inventory.provision_new(switch_id=self.config.switch_id,
+                                               confirmed_new=True)
+        # Ordinary tests retain the production 200 ms gap. Electrical tests
+        # retain real TCP, but shorten pacing/settle delays to cover all stages.
+        transport = (ModbusTransport(self.config.host, port=self.config.port, gap=.005)
+                     if electrical else None)
         runtime = AirzoneRuntime(self.hass, self.entry_id, self.config,
-                                 poll_interval=.02)
+                                 transport=transport, poll_interval=.02)
         self.addAsyncCleanup(runtime.close)
+        if electrical:
+            runtime.test_delays = []
+            async def fast_sleep(seconds):
+                runtime.test_delays.append(seconds)
+                await asyncio.sleep(0)
+            runtime.power.sleep = fast_sleep
+            runtime.recovery.sleep = fast_sleep
+            runtime.recovery.executor.sleep = fast_sleep
         await runtime.start()
         return runtime
 
@@ -163,3 +179,141 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(blocked.control_available)
         self.assertFalse(self.inventory._store("power").path.exists())
         self.assertFalse(any(r.function == 6 for r in self.server.requests))
+
+    async def electrical_fixture(self, *, initial="on", on_failure=False):
+        """Actual HA service registry and EntityPowerSwitch, no service mock."""
+        self.config = replace(self.config, switch_id="switch.flexa_simulator")
+        await self.inventory.provision_new(switch_id=self.config.switch_id,
+                                           confirmed_new=True)
+        journals = self.inventory.open_journals(switch_id=self.config.switch_id,
+                                                zones=self.config.zones)
+        self.hass.states.async_set(self.config.switch_id, initial)
+        self.electrical_calls = []
+        self.electrical_evidence = []
+        self.on_failure = on_failure
+
+        async def service(call):
+            enabled = call.service == "turn_on"
+            self.electrical_calls.append(enabled)
+            marker = await journals.power.raw_marker()
+            checkpoint = await journals.checkpoints.load()
+            self.electrical_evidence.append((enabled, marker, checkpoint))
+            self.assertEqual(call.data["entity_id"], self.config.switch_id)
+            if not enabled:
+                self.assertTrue(marker["pending"])
+                self.assertEqual(marker["switch_id"], self.config.switch_id)
+                self.assertEqual(checkpoint.stage, "power_started")
+            if enabled and self.on_failure:
+                raise HomeAssistantError("Simulated unavailable switch")
+            self.server.set_power(enabled)
+            self.hass.states.async_set(self.config.switch_id, "on" if enabled else "off")
+
+        self.hass.services.async_register("switch", "turn_on", service)
+        self.hass.services.async_register("switch", "turn_off", service)
+        settings = tuple(ZoneSettings(z, self.server.words[z * 256 + 1],
+            self.server.words[z * 256 + 2], self.server.words[z * 256 + 3],
+            self.server.words[z * 256]) for z in self.config.zones)
+        return journals, settings
+
+    async def seed_started_checkpoint(self, journals, settings):
+        checkpoint = RecoveryCheckpoint(self.config.controller_id,
+            self.config.switch_id, 4, settings)
+        await journals.checkpoints.save(checkpoint, expected=None)
+        started = checkpoint.advance("power_started")
+        await journals.checkpoints.save(started, expected=checkpoint)
+        await journals.power.mark_pending(True)
+        return started
+
+    def assert_restored(self, settings):
+        for z in settings:
+            base = z.zone * 256
+            self.assertEqual(self.server.words[base + 3], z.target)
+            self.assertEqual(self.server.words[base] & 5, z.state & 5)
+            self.assertEqual(self.server.words[base] & ~5, z.state & ~5)
+            self.assertEqual(self.server.words[base + 1], z.minimum)
+            self.assertEqual(self.server.words[base + 2], z.maximum)
+
+    async def test_real_switch_service_fresh_recovery_and_six_zone_restoration(self):
+        journals, settings = await self.electrical_fixture()
+        runtime = await self.runtime(provision=False, electrical=True)
+        await self.ready(runtime)
+        # Production qualification timing, on real passive samples. Do not
+        # speed up the 30-second electrical gate or manufacture probe evidence.
+        self.assertFalse(runtime.guard.can_restart(runtime.power.clock()))
+        with self.assertRaises(PowerError):
+            runtime.power.require_restart_allowed()
+        self.assertEqual(self.electrical_calls, [])
+        await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()), timeout=45)
+        self.assertGreaterEqual(runtime.power.clock() - runtime.guard.on_since, 30)
+        self.assertGreaterEqual(runtime.guard.good_reads, 2)
+        mode, saved = runtime.confirmed.snapshot(max_age=60)
+        self.assertEqual((mode, saved), (4, settings))
+        # Call the same durable coordinator that the new-maintenance runtime
+        # adapter will invoke. Hold startup lock during the entire operation.
+        async with runtime.startup.lock:
+            self.assertEqual(await runtime.recovery.run(saved, approved_mode=mode), [])
+        self.assertEqual(self.electrical_calls, [False, True])
+        self.assertEqual(self.server.power_events, [False, True])
+        self.assertEqual(self.electrical_evidence[0][2].settings, settings)
+        self.assertFalse(await journals.power.pending())
+        self.assertIsNone(await journals.checkpoints.load())
+        self.assert_restored(settings)
+        self.assertIn(5, runtime.test_delays)
+        self.assertIn(10, runtime.test_delays)
+        self.assertGreaterEqual(runtime.test_delays.count(30), 2)
+        self.assertFalse(runtime.guard.can_restart(runtime.power.clock()))
+        await self.ready(runtime)
+        self.assertFalse(runtime.manager.suspended)
+        self.assertTrue(all(r.loss_count == 0 for r in runtime.presence.tracker.records.values()))
+
+    async def test_interrupted_electrical_startup_restores_on_only(self):
+        journals, settings = await self.electrical_fixture(initial="off")
+        checkpoint = await self.seed_started_checkpoint(journals, settings)
+        self.server.set_power(False)
+        self.server.power_events.clear()
+        runtime = await self.runtime(provision=False, electrical=True)
+        await self.ready(runtime)
+        self.assertEqual(self.electrical_calls, [True])
+        self.assertEqual(self.server.power_events, [True])
+        self.assertTrue(self.electrical_evidence[0][1]["pending"])
+        self.assertEqual(self.electrical_evidence[0][2], checkpoint)
+        self.assert_restored(settings)
+        self.assertFalse(await journals.power.pending())
+        self.assertIsNone(await journals.checkpoints.load())
+        self.assertEqual(runtime.bridge.status, "normal")
+        self.assertFalse(runtime.guard.can_restart(runtime.power.clock()))
+
+    async def test_unconfirmed_on_degraded_then_passive_requalification(self):
+        journals, settings = await self.electrical_fixture(initial="unavailable", on_failure=True)
+        await self.seed_started_checkpoint(journals, settings)
+        # Physical controller is reachable, but the switch cannot confirm ON.
+        # Startup must restore settings without a second cut and persist
+        # electrical incoherence rather than incorrectly qualify the switch.
+        for zone in self.config.zones:
+            self.server.words[zone * 256 + 3] = 230
+            self.server.words[zone * 256] &= ~5
+        runtime = await self.runtime(provision=False, electrical=True)
+        await self.until(lambda: all(runtime.zone_available(z) for z in self.config.zones))
+        self.assertEqual(runtime.bridge.status, "degraded")
+        self.assertEqual(self.electrical_calls, [True, True, True])
+        self.assertEqual(self.server.power_events, [])
+        self.assertTrue((await journals.power.raw_marker())["incoherent"])
+        self.assert_restored(settings)
+        self.assertIsNone(await journals.checkpoints.load())
+        with self.assertRaises(PowerError):
+            runtime.power.require_restart_allowed()
+        start = len(self.server.requests)
+        self.hass.states.async_set(self.config.switch_id, "on")
+        self.on_failure = False
+        await self.until(lambda: runtime.guard.state == "on")
+        self.assertFalse(runtime.guard.can_restart(runtime.power.clock()))
+        await self.until(lambda: runtime.bridge.status == "normal", timeout=50)
+        self.assertGreaterEqual(runtime.power.clock() - runtime.guard.on_since, 30)
+        self.assertGreaterEqual(runtime.guard.good_reads, 2)
+        self.assertTrue(runtime.guard.can_restart(runtime.power.clock()))
+        self.assertFalse((await journals.power.raw_marker()).get("incoherent", False))
+        self.assertEqual(self.electrical_calls, [True, True, True])
+        self.assertTrue(all(r.function == 3 and
+            ((r.address in (0, 9) and r.argument == 1) or
+             (r.address in {z * 256 for z in self.config.zones} and r.argument == 11))
+             for r in self.server.requests[start:]))

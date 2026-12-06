@@ -32,6 +32,8 @@ class FlexaTCP:
         self.tasks = set()
         self.server = None
         self.online = True
+        self.powered = True
+        self.power_events = []
         self.reject_bursts = set()
         self.drop_next = set()
         self.ignore_writes = set()
@@ -44,6 +46,22 @@ class FlexaTCP:
 
     def presence(self, zones):
         self.words[9] = sum(1 << (z - 1) for z in zones)
+
+    def set_power(self, enabled):
+        """A simulated cut makes the bus unreachable; boot resets zone settings."""
+        self.power_events.append(enabled)
+        previous = self.powered
+        self.powered = enabled
+        if not enabled:
+            self.presence(())
+            for writer in tuple(self.connections):
+                writer.close()
+        elif not previous:
+            self.presence(range(1, 7))
+            for zone in range(1, 7):
+                base = 256 * zone
+                self.words[base + 3] = 230
+                self.words[base] &= ~5
 
     async def close(self):
         if self.server is not None:
@@ -71,7 +89,7 @@ class FlexaTCP:
                 self.requests.append(Request(asyncio.get_running_loop().time(),
                     unit, function, address, argument))
                 key = (function, address)
-                if not self.online or key in self.drop_next:
+                if not self.online or not self.powered or key in self.drop_next:
                     self.drop_next.discard(key)
                     break
                 response = self._respond(unit, function, address, argument)
