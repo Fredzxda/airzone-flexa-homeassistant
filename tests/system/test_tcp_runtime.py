@@ -412,3 +412,58 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await button.async_press()
             self.assertIsNone(await runtime.journals.checkpoints.load())
             self.assertEqual(self.server.power_events, [])
+
+    async def test_opt_in_confirmed_all_zone_absence_triggers_one_recovery(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.ready(runtime)
+            runtime.auto_absence_enabled = True
+            # Policy thresholds are tested at 120 s in TU. Here accelerate
+            # existing probes only; the TCP/HA/journal path remains real.
+            runtime.poller.health_interval = .2
+            runtime.poller.health.loss_after = .6
+            runtime.guard.stable_after = .1
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()))
+            self.server.presence(range(1, 6))
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.poller.present == (1, 2, 3, 4, 5))
+            await asyncio.sleep(.8)
+            self.assertEqual(self.electrical_calls, [])
+            self.server.presence(())
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.maintenance_task is not None, timeout=5)
+            async with asyncio.timeout(30):
+                await asyncio.shield(runtime.maintenance_task)
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assert_restored(settings)
+            self.assertIsNone(await journals.checkpoints.load())
+            await self.ready(runtime)
+
+    async def test_disabled_or_unconfirmed_absence_never_cuts_power(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.ready(runtime)
+            runtime.poller.health_interval = .2
+            runtime.poller.health.loss_after = .4
+            runtime.guard.stable_after = .1
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()))
+            self.server.presence(())
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.poller.health.tripped, timeout=5)
+            self.assertIsNone(runtime.maintenance_task)
+            self.assertEqual(self.electrical_calls, [])
+            self.server.presence(range(1, 7))
+            runtime.poller.next_health = 0
+            await self.ready(runtime)
+            runtime.auto_absence_enabled = True
+            self.server.online = False
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.poller.health.tripped, timeout=20)
+            self.assertEqual(runtime.poller.health.state, "communication_lost")
+            self.assertIsNone(runtime.maintenance_task)
+            self.assertEqual(self.electrical_calls, [])
+            self.assertIsNone(await journals.checkpoints.load())

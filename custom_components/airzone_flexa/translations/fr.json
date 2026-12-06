@@ -676,9 +676,10 @@
     "step": {
       "init": {
         "title": "Notifications Airzone",
-        "description": "Facultatif : indiquez un service notify.mobile_app_… de Home Assistant. Laissez vide pour désactiver les notifications. La modification recharge l’intégration sans modifier son identité ni ses journaux.",
+        "description": "Facultatif : indiquez un service notify.mobile_app_… de Home Assistant. Laissez vide pour désactiver les notifications. La modification recharge l’intégration sans modifier son identité ni ses journaux. La récupération automatique est désactivée par défaut. Elle exige un interrupteur qualifié et une sauvegarde complète récente avant la perte. Une panne de communication seule n’autorise aucune coupure.",
         "data": {
-          "notification_service": "Service de notification mobile"
+          "notification_service": "Service de notification mobile",
+          "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos"
         }
       }
     },

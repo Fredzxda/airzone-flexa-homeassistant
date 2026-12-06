@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 
 from .automatic_recovery import AutomaticRecovery
+from .absence_recovery import AbsenceRecovery
 from .command_manager import CommandManager
 from .confirmed_settings import ConfirmedSettings
 from .confirmed_store import ConfirmedStore
@@ -123,6 +124,8 @@ class AirzoneRuntime:
         self.listeners = set()
         self.last_publication = None
         self.maintenance_task = None
+        self.auto_absence_enabled = False
+        self.absence_recovery = AbsenceRecovery()
         self.notifications = TransitionNotifications(hass)
 
     @property
@@ -225,20 +228,57 @@ class AirzoneRuntime:
                 self._perform_maintenance(mode, settings))
         self.publish_state()
 
-    async def _perform_maintenance(self, mode, settings):
+    async def _consider_absence_recovery(self):
+        if (not self.auto_absence_enabled or self.power is None
+                or not binding_valid(self.config) or self.closed
+                or self.bridge.status != "normal"
+                or self.manager.suspension_reasons != {"health"}
+                or self.startup.lock.locked()
+                or self.manager.pending
+                or self.maintenance_task is not None and not self.maintenance_task.done()):
+            return
+        health = self.poller.health
+        now = asyncio.get_running_loop().time()
+        candidate = self.absence_recovery.eligible(now,
+            epoch=self.manager.maintenance_epoch, delay=health.loss_after,
+            max_gap=health.max_sample_gap)
+        if candidate is None or health.state != "zones_lost" or not health.tripped:
+            return
+        async with self.startup.lock:
+            if not await self._obligations_clear(allow_health=True):
+                return
+            if (self.closed or self.manager.suspension_reasons != {"health"}
+                    or self.manager.pending or not self.guard.can_restart(self.power.clock())):
+                return
+            if self.absence_recovery.eligible(asyncio.get_running_loop().time(),
+                    epoch=self.manager.maintenance_epoch, delay=health.loss_after,
+                    max_gap=health.max_sample_gap) != candidate:
+                return
+            self.absence_recovery.consume(candidate)
+            self.bridge.publish("recovering")
+            self.maintenance_task = asyncio.create_task(self._perform_maintenance(
+                candidate.mode, candidate.settings, require_all_absent=True))
+
+    async def _perform_maintenance(self, mode, settings, *, require_all_absent=False):
         try:
             async with self.startup.lock:
                 if self.closed:
                     return
-                if not await self._obligations_clear():
+                if not await self._obligations_clear(allow_health=require_all_absent):
                     raise HomeAssistantError("Recovery evidence changed before maintenance")
+                if require_all_absent and (
+                        self.manager.suspension_reasons != {"health"}
+                        or self.poller.health.state != "zones_lost"
+                        or not self.guard.can_restart(self.power.clock())):
+                    raise HomeAssistantError("Automatic absence authorization changed")
                 if self.power is None:
                     await self.recovery.prepare_manual(settings, approved_mode=mode)
                     await self.presence.before_power()
                     self.manager.suspend(reason="startup")
                     self.bridge.publish("await_manual_confirmation", rotate=True)
                     return
-                failures = await self.recovery.run(settings, approved_mode=mode)
+                failures = await self.recovery.run(settings, approved_mode=mode,
+                    require_all_absent=require_all_absent)
                 if failures:
                     raise HomeAssistantError("Airzone restoration incomplete")
                 marker = await self.journals.power.raw_marker()
@@ -250,7 +290,7 @@ class AirzoneRuntime:
             # normal immediately, with fresh samples required by the epoch.
             _LOGGER.warning("Airzone maintenance did not complete", exc_info=True)
             async with self.startup.lock:
-                if await self._obligations_clear():
+                if await self._obligations_clear(allow_health=require_all_absent):
                     marker = await self.journals.power.raw_marker()
                     self.bridge.publish("degraded" if marker and marker.get("incoherent")
                                         else "normal")
@@ -275,8 +315,9 @@ class AirzoneRuntime:
             return False
         return self.power is None or await self.power.switch.state() == "on"
 
-    async def _obligations_clear(self):
-        if self.manager.suspended or self.manager.maintenance_owner is not None:
+    async def _obligations_clear(self, *, allow_health=False):
+        if (self.manager.suspension_reasons - ({"health"} if allow_health else set())
+                or self.manager.maintenance_owner is not None):
             return False
         try:
             await self.inventory.validate()
@@ -354,13 +395,24 @@ class AirzoneRuntime:
         if self.guard is not None:
             self.guard.observe_switch(self.power.clock(), await self.power.switch.state())
         await self.poller.step()
+        if self.poller.next_health != previous_probe:
+            sample = self.poller.samples.get(ZONE_PRESENCE)
+            health = self.poller.health
+            word = (sample.value if sample is not None and
+                    sample.timestamp == health.last_sample else None)
+            self.absence_recovery.observe(asyncio.get_running_loop().time(), word,
+                mask=self.poller.mask, epoch=self.manager.maintenance_epoch,
+                max_gap=health.max_sample_gap,
+                snapshot=lambda: self.confirmed.snapshot(max_age=2 * self.poller.fast_interval))
         if self.guard is not None and self.poller.next_health != previous_probe:
             try:
                 async with self.startup.lock:
                     if self.manager.maintenance_owner is None:
                         if not self.guard.persisted_incoherence:
                             self.guard.tick(self.power.clock(),
-                                            obligations_clear=await self._obligations_clear())
+                                            obligations_clear=await self._obligations_clear(
+                                                allow_health=self.auto_absence_enabled and
+                                                self.poller.health.state == "zones_lost"))
                         if await self.reconciliation.step():
                             self.bridge.publish("normal")
             except Exception:
@@ -368,6 +420,7 @@ class AirzoneRuntime:
                 _LOGGER.warning("Airzone electrical qualification unavailable", exc_info=True)
         if self.poller.next_health != previous_probe:
             await self.confirmed_store.flush()
+            await self._consider_absence_recovery()
 
     async def close(self):
         """Stop producers, drain recovery/repair, flush and close transport."""

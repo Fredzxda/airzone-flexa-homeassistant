@@ -67,14 +67,15 @@ class DurableRecovery(RecoveryCoordinator):
         await self.store.save(next_checkpoint, expected=checkpoint)
         return next_checkpoint
 
-    async def run(self, settings, *, approved_mode):
+    async def run(self, settings, *, approved_mode, require_all_absent=False):
         if self.power is None:
             raise RecoveryError("Automatic power cycling is not configured")
         checkpoint = RecoveryCheckpoint(self.controller_id, self.switch_id,
             approved_mode, tuple(sorted(settings, key=lambda z: z.zone)))
         if tuple(z.zone for z in checkpoint.settings) != self.zones:
             raise RecoveryError("Incomplete configured-zone snapshot")
-        return await self._operate(checkpoint, fresh=True)
+        return await self._operate(checkpoint, fresh=True,
+                                   require_all_absent=require_all_absent)
 
     async def prepare_manual(self, settings, *, approved_mode):
         """Persist settings before asking the user to cycle power manually."""
@@ -167,7 +168,8 @@ class DurableRecovery(RecoveryCoordinator):
             if owner is not None:
                 self.manager.end_maintenance(owner, resolved=resolved)
 
-    async def _operate(self, checkpoint, *, fresh, manual_confirmed=False):
+    async def _operate(self, checkpoint, *, fresh, manual_confirmed=False,
+                       require_all_absent=False):
         reservation = None
         if fresh and isinstance(self.power, PowerController):
             reservation = self.power.reserve_restart()
@@ -222,6 +224,16 @@ class DurableRecovery(RecoveryCoordinator):
                     if fresh:
                         raise PreparationCancelled("Operating mode changed before cut")
                     raise RecoveryError("Operating mode changed")
+                if require_all_absent:
+                    # An ordinary probe authorized the request, but the
+                    # situation may have changed during durable preparation.
+                    # Unknown communication is never evidence of absence.
+                    try:
+                        presence = await self._read(owner, ZONE_PRESENCE)
+                    except RecoveryError as err:
+                        raise PreparationCancelled("Absence no longer confirmed") from err
+                    if presence & self.mask:
+                        raise PreparationCancelled("A Tacto returned before cut")
                 checkpoint = await self._advance(checkpoint, "power_started")
                 try:
                     if reservation is not None:

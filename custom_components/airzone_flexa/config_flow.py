@@ -76,7 +76,13 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                 errors["notification_service"] = "invalid_notification_service"
             else:
                 return self.async_create_entry(title="", data={
-                    **self.config_entry.options, "notification_service": service})
-        return self.async_show_form(step_id="init", data_schema=vol.Schema({
-            vol.Required("notification_service", default=self.config_entry.options.get(
-                "notification_service", "")): str}), errors=errors)
+                    **self.config_entry.options, "notification_service": service,
+                    "automatic_absence_recovery": (
+                        self.config_entry.data.get("switch_id") is not None
+                        and user_input.get("automatic_absence_recovery") is True)})
+        fields = {vol.Required("notification_service", default=self.config_entry.options.get(
+            "notification_service", "")): str}
+        if self.config_entry.data.get("switch_id") is not None:
+            fields[vol.Required("automatic_absence_recovery",
+                default=self.config_entry.options.get("automatic_absence_recovery", False))] = bool
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields), errors=errors)

@@ -285,9 +285,10 @@
     "step": {
       "init": {
         "title": "Airzone notifications",
-        "description": "Optional: enter a Home Assistant notify.mobile_app_… service. Leave blank to disable notifications. Changing this option reloads the integration without changing its identity or journals.",
+        "description": "Optional: enter a Home Assistant notify.mobile_app_… service. Leave blank to disable notifications. Changing this option reloads the integration without changing its identity or journals. Automatic recovery is off by default. It requires a qualified switch and a complete fresh snapshot before the loss. Communication failure alone never authorizes a cut.",
         "data": {
-          "notification_service": "Mobile notification service"
+          "notification_service": "Mobile notification service",
+          "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos"
         }
       }
     },

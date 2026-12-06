@@ -23,6 +23,8 @@ async def async_setup_entry(hass, entry):
     from .supervision import TransitionNotifications
     runtime.notifications = TransitionNotifications(
         hass, getattr(entry, "options", {}).get("notification_service", ""))
+    runtime.auto_absence_enabled = (config.switch_id is not None and
+        getattr(entry, "options", {}).get("automatic_absence_recovery") is True)
     await runtime.start()
     entry.runtime_data = runtime
     try:

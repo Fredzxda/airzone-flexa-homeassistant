@@ -44,3 +44,12 @@ the actual 30-second qualification gate but bound simulated Tacto return to
 ten seconds and fresh recovery to thirty seconds. Phase diagnostics distinguish
 qualification, maintenance and post-maintenance polling. The suite-wide
 240-second timeout is unchanged.
+
+Automatic absence recovery is opt-in and requires a configured qualified switch.
+The pure policy requires a full live observation in the current maintenance
+epoch, a fresh snapshot at the first all-absent observation, and 120 seconds of
+continuous confirmed absence. An unknown probe, gap or partial return breaks
+that evidence; a new attempt after consumption requires a full return. The
+owned coordinator rechecks presence before OFF. System tests shorten policy
+and probe timing for the automatic-path tests only; production values remain
+unchanged. No additional periodic Modbus requests.
