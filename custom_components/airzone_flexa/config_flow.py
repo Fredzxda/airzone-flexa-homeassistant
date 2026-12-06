@@ -66,6 +66,42 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             "device_id": device_id, "zones": list(zones), "switch_id": switch_id,
             "read_mode": "burst", "provision_token": token})
 
+    async def async_step_reconfigure(self, user_input=None):
+        """Only electrical binding may change; retain endpoint, zones and IDs."""
+        from homeassistant.exceptions import HomeAssistantError
+        entry = self._get_reconfigure_entry()
+        original = entry.data.get("switch_id")
+        if not hasattr(self, "_original_switch"):
+            self._original_switch = original
+        errors = {}
+        if user_input is not None:
+            replacement = user_input.get("switch_id") or None
+            if user_input.get("confirmed") is not True:
+                errors["confirmed"] = "confirmation_required"
+            elif original != self._original_switch:
+                return self.async_abort(reason="reconfigure_stale")
+            elif replacement == original:
+                return self.async_abort(reason="reconfigure_successful")
+            else:
+                runtime = getattr(entry, "runtime_data", None)
+                try:
+                    if runtime is None:
+                        raise HomeAssistantError("Runtime unavailable")
+                    await runtime.async_prepare_switch_reconfigure(replacement)
+                except (HomeAssistantError, StorageError, ValueError):
+                    errors["base"] = "reconfigure_blocked"
+                else:
+                    # Preserve the consumed provisioning token. Old power
+                    # marker remains authoritative until explicit Repairs.
+                    return self.async_update_reload_and_abort(entry,
+                        data_updates={"switch_id": replacement},
+                        options={**entry.options, "automatic_absence_recovery": False})
+        fields = {vol.Optional("switch_id", description={"suggested_value": original}):
+            selector.EntitySelector(selector.EntitySelectorConfig(domain="switch")),
+            vol.Required("confirmed", default=False): bool}
+        return self.async_show_form(step_id="reconfigure",
+            data_schema=vol.Schema(fields), errors=errors)
+
 class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
         from .supervision import valid_notification_service

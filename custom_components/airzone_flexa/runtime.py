@@ -2,11 +2,14 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .automatic_recovery import AutomaticRecovery
 from .absence_recovery import AbsenceRecovery
 from .command_manager import CommandManager
 from .confirmed_settings import ConfirmedSettings
+from .clock_sync import DailyClockSync
 from .confirmed_store import ConfirmedStore
 from .durable_recovery import DurableRecovery
 from .durable_startup import DurableStartup
@@ -14,7 +17,7 @@ from .journal_inventory import JournalInventory
 from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
 from .poller import Poller, Sample
-from .registers import (SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
+from .registers import (SYSTEM_MODE, SYSTEM_CLOCK, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
                         ZONE_CURRENT, ZONE_MIN, ZONE_MAX, MODE_MASK,
                         zone_address, presence_mask)
 from homeassistant.exceptions import HomeAssistantError
@@ -117,7 +120,8 @@ class AirzoneRuntime:
             self.journals.incidents, inventory=self.inventory)
         self.automatic = AutomaticRecovery(self.startup)
         self.poller = Poller(self.manager, config.zones, presence_lifecycle=self.presence,
-                             read_mode=READ_BURST, switch_health=self.guard)
+                             read_mode=READ_BURST, switch_health=self.guard,
+                             system_bursts=True)
         self.bridge = None
         self.task = None
         self.started = False
@@ -129,6 +133,7 @@ class AirzoneRuntime:
         self.maintenance_task = None
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
+        self.clock_sync = DailyClockSync()
         self.notifications = TransitionNotifications(hass)
 
     @property
@@ -144,6 +149,8 @@ class AirzoneRuntime:
         if sample is None or sample.value is None:
             return None
         interval = self.poller.health_interval if address == ZONE_PRESENCE else self.poller.fast_interval
+        if 21 <= address <= 24:
+            interval = self.poller.limits_interval
         if not 0 <= asyncio.get_running_loop().time() - sample.timestamp <= 2 * interval:
             return None
         return sample.value
@@ -305,6 +312,47 @@ class AirzoneRuntime:
             if not self.closed:
                 self.publish_state()
 
+    def local_now(self):
+        return datetime.now(ZoneInfo(self.hass.config.time_zone))
+
+    async def _maybe_sync_clock(self):
+        if (not self.control_available or not binding_valid(self.config)
+                or self.manager.pending or self.sample(SYSTEM_MODE) is None):
+            return
+        now = self.local_now()
+        if not self.clock_sync.due(now):
+            return
+        result = await self.manager.synchronize_clock(self.local_now)
+        self.clock_sync.record(now, confirmed=result.status == "confirmed")
+        if result.status == "confirmed" and self.control_available:
+            self.poller.samples[SYSTEM_CLOCK] = Sample(
+                result.value, asyncio.get_running_loop().time())
+
+    async def async_prepare_switch_reconfigure(self, switch_id):
+        """Freeze old runtime before config-entry update; no journal mutation."""
+        from .power_identity import valid_switch_id
+        if (not valid_switch_id(switch_id) or switch_id == self.config.switch_id
+                or not binding_valid(self.config) or not self.control_available
+                or self.bridge.status != "normal" or self.startup.lock.locked()):
+            raise HomeAssistantError("Switch reconfiguration unavailable")
+        async with self.startup.lock:
+            if not await self._obligations_clear():
+                raise HomeAssistantError("Unresolved recovery obligation")
+            marker = await self.journals.power.raw_marker()
+            if (marker is None or marker.get("incoherent", False)
+                    or not self.control_available or self.manager.pending
+                    or self.maintenance_task is not None and not self.maintenance_task.done()
+                    or not all(self.zone_available(z) for z in self.config.zones)):
+                raise HomeAssistantError("Controller or recovery state not stable")
+            if switch_id is not None:
+                state = self.hass.states.get(switch_id)
+                if state is None or state.state != "on":
+                    raise HomeAssistantError("Replacement switch must already be ON")
+            # No await between the final check and closing old admission.
+            self.manager.suspend(reason="startup")
+            self.bridge.publish("recovering")
+        self.publish_state()
+
     async def verify_controller(self, owner):
         # No serial number is available in the supported legacy map.
         # This checks the immutable installation binding and exclusive owner;
@@ -427,6 +475,7 @@ class AirzoneRuntime:
         if self.poller.next_health != previous_probe:
             await self.confirmed_store.flush()
             await self._consider_absence_recovery()
+        await self._maybe_sync_clock()
 
     async def close(self):
         """Stop producers, drain recovery/repair, flush and close transport."""

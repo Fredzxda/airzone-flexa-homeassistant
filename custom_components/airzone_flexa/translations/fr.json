@@ -12,6 +12,14 @@
           "switch_id": "Interrupteur d’alimentation (facultatif)",
           "confirmed_new": "Je confirme cette nouvelle installation et l’association physique du contrôleur et de l’interrupteur"
         }
+      },
+      "reconfigure": {
+        "title": "Modifier l’interrupteur d’alimentation",
+        "description": "Le contrôleur, les zones et les identifiants restent inchangés. Sélectionnez un interrupteur déjà allumé, ou videz le champ pour le retirer. Après rechargement, confirmez l’identité électrique dans Réparations. Aucun ordre électrique n’est envoyé ; les redémarrages automatiques sont désactivés.",
+        "data": {
+          "switch_id": "Interrupteur d’alimentation",
+          "confirmed": "Je confirme le changement de liaison électrique"
+        }
       }
     },
     "error": {
@@ -19,11 +27,14 @@
       "invalid_configuration": "Adresse IP fixe, identifiant Modbus ou zones invalides.",
       "switch_not_on": "L’interrupteur sélectionné doit être allumé. Aucune commande n’a été envoyée.",
       "cannot_validate": "Connexion, zones configurées ou mode de fonctionnement non vérifiés.",
-      "storage_unavailable": "Impossible d’enregistrer l’autorisation de nouvelle installation."
+      "storage_unavailable": "Impossible d’enregistrer l’autorisation de nouvelle installation.",
+      "reconfigure_blocked": "Contrôleur indisponible, interrupteur non allumé ou récupération en cours. Résolvez les obligations avant de réessayer."
     },
     "abort": {
       "already_configured": "Ce contrôleur est déjà configuré.",
-      "already_in_progress": "Une configuration de ce contrôleur est déjà en cours."
+      "already_in_progress": "Une configuration de ce contrôleur est déjà en cours.",
+      "reconfigure_successful": "Configuration mise à jour. Si nécessaire, confirmez l’identité électrique dans Réparations.",
+      "reconfigure_stale": "Configuration modifiée depuis l’ouverture du formulaire."
     }
   },
   "issues": {
@@ -656,6 +667,9 @@
       },
       "tacto_losses": {
         "name": "Zone {zone} – pertes du Tacto"
+      },
+      "system_register": {
+        "name": "Registre système {address}"
       }
     },
     "binary_sensor": {

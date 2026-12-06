@@ -84,7 +84,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_six_zone_polling_wire_addresses_and_real_pacing(self):
         runtime = await self.runtime()
         await self.ready(runtime)
-        expected = [(3, 9, 1), (3, 0, 1)] + [(3, z * 256, 11) for z in range(1, 7)]
+        expected = [(3, 9, 1), (3, 0, 9), (3, 10, 11), (3, 21, 4)] + [(3, z * 256, 11) for z in range(1, 7)]
         requests = self.server.requests
         self.assertEqual([(r.function, r.address, r.argument) for r in requests], expected)
         self.assertTrue(all(r.unit == 1 for r in requests))
@@ -344,7 +344,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await journals.power.raw_marker()).get("incoherent", False))
         self.assertEqual(self.electrical_calls, [True, True, True])
         self.assertTrue(all(r.function == 3 and
-            ((r.address in (0, 9) and r.argument == 1) or
+            ((r.address, r.argument) in {(9, 1), (0, 9), (10, 11), (21, 4)} or
              (r.address in {z * 256 for z in self.config.zones} and r.argument == 11))
              for r in self.server.requests[start:]))
 
@@ -467,3 +467,31 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(runtime.maintenance_task)
             self.assertEqual(self.electrical_calls, [])
             self.assertIsNone(await journals.checkpoints.load())
+
+    async def test_system_bursts_and_clock_sync_over_tcp(self):
+        from datetime import datetime
+        from custom_components.airzone_flexa.clock_sync import encode_clock
+        for address in range(1, 25):
+            if address != 9:
+                self.server.words[address] = address + 100
+        self.server.words[4] = 0x8000
+        runtime = await self.runtime()
+        await self.ready(runtime)
+        self.assertEqual(runtime.sample(20), 120)
+        self.assertEqual(runtime.sample(24), 124)
+        self.assertEqual(runtime.sample(9), 63)
+        self.server.reject_bursts.add(10)
+        runtime.poller.due[10] = 0
+        await self.until(lambda: runtime.sample(20) is None)
+        self.assertTrue(runtime.zone_available(1))
+        self.assertIsNotNone(runtime.sample(24))
+        self.assertFalse(any(r.function == 3 and 10 <= r.address <= 20
+                             and r.argument == 1 for r in self.server.requests))
+        now = datetime(2026, 12, 7, 4, 15)
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            with patch.object(runtime, "local_now", return_value=now):
+                await self.until(lambda: runtime.clock_sync.completed)
+                self.assertEqual(self.server.words[4], 0x8000 | encode_clock(now))
+                await asyncio.sleep(.2)
+                writes = [r for r in self.server.requests if r.function == 6 and r.address == 4]
+                self.assertEqual(len(writes), 1)

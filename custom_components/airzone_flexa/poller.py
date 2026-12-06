@@ -22,10 +22,17 @@ class Poller:
 
     def __init__(self, manager, zones, *, health_interval=15,
                  fast_interval=30, limits_interval=900, read_timeout=4,
-                 presence_lifecycle=None, read_mode=READ_UNIT, switch_health=None):
+                 presence_lifecycle=None, read_mode=READ_UNIT, switch_health=None,
+                 system_bursts=False):
         if read_mode not in READ_MODES:
             raise ValueError("Invalid read mode")
         self.read_mode = read_mode
+        self.system_bursts = system_bursts
+        # The independent health probe owns register 9. These blocks never
+        # exceed the existing 11-word zone burst size.
+        self.system_blocks = {0: (9, fast_interval),
+                              10: (11, fast_interval),
+                              21: (4, limits_interval)} if system_bursts else {}
         self.manager = manager
         self.switch_health = switch_health
         self.zones = tuple(sorted(set(zones)))
@@ -139,7 +146,9 @@ class Poller:
                     if zone not in self.present:
                         self._invalidate_zone(zone)
                 if word is None or (self.manager.suspended and not diagnostic):
-                    self.samples.pop(SYSTEM_MODE, None)
+                    for address in range(25) if self.system_bursts else (SYSTEM_MODE,):
+                        if address != ZONE_PRESENCE:
+                            self.samples.pop(address, None)
                 if self.manager.suspended and not diagnostic:
                     for zone in self.zones:
                         self._invalidate_zone(zone)
@@ -156,20 +165,26 @@ class Poller:
                                 (ZONE_MIN, self.limits_interval),
                                 (ZONE_MAX, self.limits_interval)))
             if self.read_mode == READ_BURST:
-                plan = [(SYSTEM_MODE, self.fast_interval)]
+                plan = ([(address, interval) for address, (_, interval)
+                         in self.system_blocks.items()] if self.system_bursts
+                        else [(SYSTEM_MODE, self.fast_interval)])
                 plan.extend((zone_address(zone, ZONE_STATE), self.fast_interval)
                             for zone in self.present)
             due = [(self.due.get(address, 0), address, interval)
                    for address, interval in plan if self.due.get(address, 0) <= now]
             if due:
                 _, address, interval = min(due)
-                if self.read_mode == READ_BURST and address != SYSTEM_MODE:
+                if self.read_mode == READ_BURST and (address in self.system_blocks
+                                                     or address != SYSTEM_MODE):
+                    count = self.system_blocks.get(address, (11, 0))[0]
                     result = await self.manager.execute(
-                        address, count=11, timeout=self.read_timeout,
+                        address, count=count, timeout=self.read_timeout,
                         max_attempts=1, diagnostic=diagnostic)
                     finished = loop.time()
                     words = result.value if result.status == "confirmed" else None
-                    for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX):
+                    offsets = (range(count) if address in self.system_blocks else
+                               (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX))
+                    for offset in offsets:
                         self.samples[address + offset] = Sample(
                             words[offset] if words is not None else None, finished)
                 else:

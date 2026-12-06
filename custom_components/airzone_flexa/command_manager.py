@@ -220,3 +220,41 @@ class CommandManager:
         finally:
             self.active_writes.pop(token, None)
             self.pending -= 1
+
+    async def synchronize_clock(self, now):
+        """One bounded, serialized clock transaction. Recompute at dispatch
+        and compare fresh local time at readback; never retry a stale word.
+        """
+        from .clock_sync import encode_clock, clock_matches
+        from .registers import SYSTEM_CLOCK, CLOCK_MASK
+        if self.suspended or self.pending >= self.capacity:
+            return Result("suspended", None, 0)
+        generation = self.generation
+        self.pending += 1
+        observed = None
+        def current():
+            return not self.suspended and generation == self.generation
+        def finish(status):
+            self.statistics.command("clock_sync", status, 1)
+            return Result(status, observed, 1)
+        try:
+            async with asyncio.timeout(12):
+                async with self.lock:
+                    if not current():
+                        return finish("suspended")
+                    observed = await self.transport.read(SYSTEM_CLOCK)
+                    if not current():
+                        return finish("suspended")
+                    local = now()
+                    if clock_matches(observed, local):
+                        return finish("confirmed")
+                    await self.transport.write(SYSTEM_CLOCK,
+                        masked_value(observed, encode_clock(local), CLOCK_MASK))
+                    observed = await self.transport.read(SYSTEM_CLOCK)
+                    if not current():
+                        return finish("suspended")
+                    return finish("confirmed" if clock_matches(observed, now()) else "expired")
+        except (TransportError, TimeoutError):
+            return finish("expired")
+        finally:
+            self.pending -= 1

@@ -133,7 +133,7 @@ class FlexaTCP:
         if function == 6:
             # Only known writable registers are allowed. Acknowledging a
             # write without applying it models a failed hardware readback.
-            if address != 0 and not (address // 256 in range(1, 7)
+            if address not in (0, 4) and not (address // 256 in range(1, 7)
                                       and address % 256 in (0, 3)):
                 return error(2)
             if address not in self.ignore_writes:

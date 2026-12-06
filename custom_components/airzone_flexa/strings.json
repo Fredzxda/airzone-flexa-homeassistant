@@ -12,6 +12,14 @@
           "switch_id": "Power switch (optional)",
           "confirmed_new": "I confirm this new installation and the physical controller/switch binding"
         }
+      },
+      "reconfigure": {
+        "title": "Change power switch",
+        "description": "Controller, zones and IDs remain unchanged. Select an already ON switch, or clear the field to remove it. After reload, confirm electrical identity in Repairs. No electrical command is sent; automatic cuts are disabled.",
+        "data": {
+          "switch_id": "Power switch",
+          "confirmed": "I confirm the electrical binding change"
+        }
       }
     },
     "error": {
@@ -19,11 +27,14 @@
       "invalid_configuration": "Invalid fixed IP, device ID or zone configuration.",
       "switch_not_on": "The selected switch must be ON. No command was sent.",
       "cannot_validate": "Connection, configured zones or operating mode could not be verified.",
-      "storage_unavailable": "Could not persist new installation authorization."
+      "storage_unavailable": "Could not persist new installation authorization.",
+      "reconfigure_blocked": "Controller unavailable, switch not ON or recovery outstanding. Resolve obligations before retrying."
     },
     "abort": {
       "already_configured": "This controller endpoint is already configured.",
-      "already_in_progress": "Configuration for this controller is already in progress."
+      "already_in_progress": "Configuration for this controller is already in progress.",
+      "reconfigure_successful": "Configuration updated. If required, confirm electrical identity in Repairs.",
+      "reconfigure_stale": "Configuration changed since opening this form."
     }
   },
   "issues": {
@@ -656,6 +667,9 @@
       },
       "tacto_losses": {
         "name": "Zone {zone} Tacto losses"
+      },
+      "system_register": {
+        "name": "System register {address}"
       }
     },
     "binary_sensor": {

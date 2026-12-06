@@ -17,6 +17,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
         sensors.append(AirzoneDiagnostic(runtime, "switch_status"))
     sensors.extend(AirzoneDiagnostic(runtime, "tacto_losses", zone=zone)
                    for zone in runtime.config.zones)
+    sensors.extend(SystemRegister(runtime, address)
+                   for address in range(25) if address != ZONE_PRESENCE)
     async_add_entities(sensors)
 
 
@@ -71,3 +73,21 @@ class AirzoneDiagnostic(AirzoneEntity, SensorEntity):
         value = snapshot["mean_success_seconds" if self.key == "mean_latency"
                          else "max_success_seconds"]
         return None if value is None else round(value * 1000, 1)
+
+class SystemRegister(AirzoneEntity, SensorEntity):
+    """Expose raw confirmed unsigned words; no speculative register decoding."""
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "system_register"
+
+    def __init__(self, runtime, address):
+        super().__init__(runtime, f"system_register_{address}")
+        self.address = address
+        self._attr_translation_placeholders = {"address": str(address)}
+
+    @property
+    def available(self):
+        return self.runtime.sample(self.address) is not None
+
+    @property
+    def native_value(self):
+        return self.runtime.sample(self.address)

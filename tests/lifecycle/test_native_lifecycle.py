@@ -150,3 +150,47 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(fresh.bridge.issue_id)
         self.assertFalse(any(r.function == 6 for r in self.server.requests))
         self.assertEqual(self.server.power_events, [])
+
+    async def test_native_switch_reconfigure_preserves_identity_and_requires_repair(self):
+        entry = await self.enroll()
+        old = entry.runtime_data
+        old_ids = {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(
+            er.async_get(self.hass), entry.entry_id)}
+        switch = "switch.flexa_simulator"
+        self.hass.states.async_set(switch, "on")
+        manager = self.hass.config_entries
+        flow = await manager.flow.async_init(DOMAIN, context={
+            "source": "reconfigure", "entry_id": entry.entry_id})
+        self.assertEqual(flow["step_id"], "reconfigure")
+        result = await manager.flow.async_configure(flow["flow_id"], {
+            "switch_id": switch, "confirmed": True})
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(result["reason"], "reconfigure_successful")
+        await self.until(lambda: entry.state is ConfigEntryState.LOADED
+            and getattr(entry, "runtime_data", None) is not old
+            and entry.runtime_data.bridge.status == "switch_intervention")
+        fresh = entry.runtime_data
+        self.assertTrue(old.closed)
+        self.assertEqual(entry.unique_id, self.identity)
+        self.assertEqual(await fresh.journals.power.raw_marker(),
+                         {"pending": False, "switch_id": None})
+        self.assertFalse(fresh.auto_absence_enabled)
+        self.assertEqual(fresh.manager.suspension_reasons, {"startup"})
+        self.assertFalse(fresh.control_available)
+        new_ids = {e.unique_id: e.entity_id for e in er.async_entries_for_config_entry(
+            er.async_get(self.hass), entry.entry_id)}
+        self.assertTrue(all(new_ids[k] == v for k, v in old_ids.items()))
+        issue = fresh.bridge.issue_id
+        repair = await async_create_fix_flow(self.hass, issue, {
+            "entry_id": entry.entry_id, "status": "switch_intervention"})
+        form = await repair.async_step_init()
+        self.assertEqual(form["step_id"], "confirm")
+        self.assertFalse(repair.preview.can_use_switch)
+        result = await repair.async_step_confirm({
+            "action": "power_restored_manually", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        await self.until(lambda: all(fresh.zone_available(z) for z in range(1, 7)))
+        self.assertEqual((await fresh.journals.power.raw_marker())["switch_id"], switch)
+        self.assertFalse(fresh.guard.can_restart(fresh.power.clock()))
+        self.assertEqual(self.server.power_events, [])
+        self.assertFalse(any(r.function == 6 for r in self.server.requests))

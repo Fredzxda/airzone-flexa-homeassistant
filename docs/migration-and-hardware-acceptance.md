@@ -37,9 +37,9 @@ client while the existing hub is running.
 | Global mode selector | Native shared select; explicitly map legacy option strings to off/cool/fan/heat, including consumers comparing state text. |
 | Presence bitmap | Native diagnostic presence_bitmap; check numeric type, unavailable/unknown behavior, and consumers. |
 | Tacto presence | Native per-zone connectivity binary sensors; unknown is not absent. |
-| Zone state/enable/night and raw mode sensors | Not all legacy raw/derived entities are exposed. Use native climate attributes or confirmed cached samples via compatibility entities. Audit each consumer; do not add independent polling. |
-| Other raw system and diagnostic registers | Inventory actual users first; not all registers are exposed by the candidate. Keep needed functionality through the single manager, or defer cutover. |
-| Daily clock correction (register 4) | Not implemented in the candidate. Preserve the existing daily 04:15 correction through a single-manager operation before retiring the legacy writer; preserve high bits, validate weekday/hour/minute and handle minute rollover. Do not run legacy writer in parallel. |
+| Zone state/enable/night and raw mode sensors | Not all legacy zone raw/derived entities are exposed. Use native climate attributes or confirmed cached samples via compatibility entities. Audit each consumer; do not add independent polling. |
+| Other raw system and diagnostic registers | All 25 system words are now exposed by scheduled bursts and the independent presence probe, pending CI. Other zone offsets must still be audited. |
+| Daily clock correction (register 4) | Implemented as a bounded daily 04:15–04:25 check through the single manager (pending CI); preserves high bits and tolerates two minutes including rollover. Retire the legacy writer. Do not run legacy writer in parallel. |
 | Legacy recovery scripts/automations | Disable only after outstanding work is resolved, verify new maintenance and repair pathway. Never translate a legacy retry into a fresh cut. |
 | Presence automations, NSPanel, Google Assistant, dashboards | Preserve personal policy outside integration. Verify IDs and expected modes/presets/attributes and refresh bindings only where needed. |
 
@@ -83,11 +83,11 @@ unresolved obligation, new systematic errors or incorrect mapping.
 | Recovery after fault | Prefer simulator evidence; do not deliberately corrupt live journals or induce uncontrolled power loss. If a real incident occurs, preserve evidence and observe safe continuation. |
 | Automatic absence recovery | Keep disabled until previous gates pass and owner explicitly enables it. Do not intentionally force RF outages just for a production test. |
 
-The initial no-switch configuration cannot currently be reconfigured to add a
-switch through a native reconfigure flow. Before the electrical phase, agree
-and implement a safe binding migration or perform an approved new enrollment
-only when the original native obligations are demonstrably resolved. Never
-change switch identity by directly editing storage.
+Native reconfigure now supports adding, replacing or removing the switch when
+all existing obligations are clear (pending CI). The untouched old marker
+requires explicit Repairs identity confirmation after reload; automatic cuts
+remain disabled until explicitly enabled. Endpoint and zones remain immutable.
+Never change switch identity by directly editing storage.
 
 ## E. Rollback and release
 

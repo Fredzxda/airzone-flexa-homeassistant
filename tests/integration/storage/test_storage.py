@@ -5935,7 +5935,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_runtime(runtime, samples=True)
             self.assertEqual(runtime.bridge.status, "normal")
             self.assertFalse(runtime.manager.suspended)
-            self.assertEqual(bus.reads[:3], [(9, 1), (0, 1), (256, 11)])
+            self.assertEqual(bus.reads[:5], [(9, 1), (0, 9), (10, 11), (21, 4), (256, 11)])
             self.assertEqual(bus.writes, [])
             self.assertEqual(runtime.poller.snapshot()[259].value, 220)
         finally:
@@ -6102,7 +6102,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(climate.native_target_temperature, 22.0)
         self.assertEqual((climate.min_temp, climate.max_temp), (18.0, 30.0))
         self.assertEqual(mode.current_option, "heat")
-        self.assertEqual(bus.reads[:3], [(9, 1), (0, 1), (256, 11)])
+        self.assertEqual(bus.reads[:5], [(9, 1), (0, 9), (10, 11), (21, 4), (256, 11)])
         await climate.async_set_temperature(temperature=22.5)
         self.assertEqual(bus.words[259], 225)
         self.assertEqual(climate.native_target_temperature, 22.5)
@@ -6286,7 +6286,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         await sensors_setup(self.hass, entry, sensors.extend)
         await binary_setup(self.hass, entry, binary.extend)
         before = list(bus.reads)
-        values = {s.key: s.native_value for s in sensors}
+        values = {s.key: s.native_value for s in sensors if hasattr(s, "key")}
         self.assertEqual(values["status"], "normal")
         self.assertEqual(values["presence_bitmap"], 1)
         self.assertGreaterEqual(values["operations"], 3)

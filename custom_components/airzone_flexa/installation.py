@@ -74,13 +74,21 @@ async def provision_once(hass, entry_id, config, token):
     payload = await store.async_load()
     if payload is None:
         return False
-    if (set(payload) != {"scope", "claimed_entry"}
-            or payload["scope"] != _scope(config)):
-        raise StorageError("Provisioning scope changed")
+    if set(payload) != {"scope", "claimed_entry"} or not isinstance(payload["scope"], dict):
+        raise StorageError("Invalid provisioning authority")
+    scope = _scope(config)
     if payload["claimed_entry"] is not None:
         if payload["claimed_entry"] != entry_id:
             raise StorageError("Provisioning authority belongs to another entry")
+        # A claimed ticket is never authority to provision again. Permit only
+        # switch changes; startup compares the untouched old power marker and
+        # requires the existing explicit electrical identity repair.
+        if {k: v for k, v in payload["scope"].items() if k != "switch_id"} != {
+                k: v for k, v in scope.items() if k != "switch_id"}:
+            raise StorageError("Provisioned endpoint or zones changed")
         return False
+    if payload["scope"] != scope:
+        raise StorageError("Provisioning scope changed")
     strict = _ticket(hass, token, strict=True)
     await strict.replace_payload({**payload, "claimed_entry": entry_id}, expected=payload)
     inventory = JournalInventory(hass, entry_id, controller_id=config.controller_id)
