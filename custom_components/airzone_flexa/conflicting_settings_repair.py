@@ -36,8 +36,11 @@ def _same(left, right):
 
 
 class ConflictingSettingsRepair(SettingsRepairSession):
-    def __init__(self, startup, zones, verify_power):
+    def __init__(self, startup, zones, verify_power, *, single_source=None):
         super().__init__(startup, zones, verify_power)
+        if single_source not in (None, "legacy", "prepared"):
+            raise ValueError("Invalid singleton review scope")
+        self.single_source = single_source
         self.checkpoints = startup.checkpoints
         self.legacy = startup.legacy
         self.power = startup.journal
@@ -129,8 +132,17 @@ class ConflictingSettingsRepair(SettingsRepairSession):
             if incident is None:
                 original = current
                 checkpoint, legacy, invalid, checkpoint_switch, historical = self._candidates(original, mode)
-                if not invalid and not historical and (checkpoint is None or legacy is None):
+                singleton = (
+                    self.single_source == "legacy" and original["checkpoint"] is None
+                    and original["legacy"] is not None
+                    or self.single_source == "prepared" and original["legacy"] is None
+                    and isinstance(original["checkpoint"], dict)
+                    and original["checkpoint"].get("stage") == "prepared"
+                    and original["checkpoint"].get("switch_id") is not None)
+                if not singleton and not invalid and not historical and (checkpoint is None or legacy is None):
                     raise RepairError("No conflicting or invalid settings obligation")
+                if self.single_source is not None and not singleton:
+                    raise RepairError("Original single-source obligation changed")
                 incident = await self.incidents.open("invalid_settings",
                     {"kind": "conflicting_settings", **original})
                 approved = None

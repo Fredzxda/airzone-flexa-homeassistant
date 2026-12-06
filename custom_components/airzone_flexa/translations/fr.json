@@ -300,16 +300,132 @@
       }
     },
     "legacy_recovery": {
-      "title": "Restauration précédente encore en attente",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+      "title": "Restauration précédente inachevée",
+      "fix_flow": {
+        "step": {
+          "zone": {
+            "title": "Sélection des paramètres",
+            "description": "Zone {zone} — limites {minimum} à {maximum} °C. Valeurs : consigne | marche (1) / arrêt (0) | nuit (1/0).\n\n1 — Réinitialisation : {checkpoint}\n\n2 — Restauration : {legacy}\n\n3 — Flexa actuelle : {live}\n\n4 — Personnaliser. Un tiret indique une source indisponible ou des limites incompatibles.\n\nSwitch de la sauvegarde : {checkpoint_switch}. Switch actuel : {current_switch}. Un tiret signifie sans switch ou source indisponible. Si les identités diffèrent, seuls les paramètres de zone sont réutilisables ; aucune ancienne autorisation électrique n'est reprise.",
+            "data": {
+              "source": "Source à conserver (1 à 4)"
+            }
+          },
+          "custom": {
+            "title": "Paramètres personnalisés",
+            "description": "Zone {zone} : limites actuelles {minimum} à {maximum} °C. La consigne doit être un multiple de 0,1 °C.",
+            "data": {
+              "target": "Consigne (°C)",
+              "enabled": "Zone en marche",
+              "night": "Mode nuit"
+            }
+          },
+          "confirm": {
+            "title": "Confirmer la restauration",
+            "description": "Mode {mode} (1 froid, 3 ventilation, 4 chaud). Paramètres retenus par zone : consigne | marche (1/0) | nuit (1/0).\n\n{settings}\n\nLes paramètres seront vérifiés avant écriture. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme ces paramètres"
+            }
+          },
+          "resume": {
+            "title": "Reprendre l'accord enregistré",
+            "description": "Mode {mode}. Paramètres déjà approuvés : consigne | marche (1/0) | nuit (1/0).\n\n{settings}\n\nReprendre sans modifier l'accord existant.",
+            "data": {
+              "confirmed": "Je confirme la reprise"
+            }
+          },
+          "reapprove": {
+            "title": "Remplacer explicitement l'accord incompatible",
+            "description": "L'ancien accord (mode {old_mode}) n'est plus compatible avec le mode ou les limites actuelles. Il sera conservé dans l'historique.\n\nAncien accord :\n{old_settings}\n\nNouvel accord (mode {mode}) :\n{settings}\n\nValeurs : consigne | marche (1/0) | nuit (1/0). Aucun changement de mode ni nouvelle coupure.",
+            "data": {
+              "confirmed": "Je confirme le nouvel accord"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation nécessaire.",
+          "invalid_source": "Cette source est indisponible.",
+          "invalid_settings": "Paramètres invalides.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou les données ont changé. Ouvrez à nouveau l'alerte actuelle."
+        }
+      }
     },
     "interrupted_preparation": {
       "title": "Préparation de récupération interrompue",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+      "fix_flow": {
+        "step": {
+          "zone": {
+            "title": "Sélection des paramètres",
+            "description": "Zone {zone} — limites {minimum} à {maximum} °C. Valeurs : consigne | marche (1) / arrêt (0) | nuit (1/0).\n\n1 — Réinitialisation : {checkpoint}\n\n2 — Restauration : {legacy}\n\n3 — Flexa actuelle : {live}\n\n4 — Personnaliser. Un tiret indique une source indisponible ou des limites incompatibles.\n\nSwitch de la sauvegarde : {checkpoint_switch}. Switch actuel : {current_switch}. Un tiret signifie sans switch ou source indisponible. Si les identités diffèrent, seuls les paramètres de zone sont réutilisables ; aucune ancienne autorisation électrique n'est reprise.",
+            "data": {
+              "source": "Source à conserver (1 à 4)"
+            }
+          },
+          "custom": {
+            "title": "Paramètres personnalisés",
+            "description": "Zone {zone} : limites actuelles {minimum} à {maximum} °C. La consigne doit être un multiple de 0,1 °C.",
+            "data": {
+              "target": "Consigne (°C)",
+              "enabled": "Zone en marche",
+              "night": "Mode nuit"
+            }
+          },
+          "confirm": {
+            "title": "Confirmer la restauration",
+            "description": "Mode {mode} (1 froid, 3 ventilation, 4 chaud). Paramètres retenus par zone : consigne | marche (1/0) | nuit (1/0).\n\n{settings}\n\nLes paramètres seront vérifiés avant écriture. Aucune nouvelle coupure électrique.",
+            "data": {
+              "confirmed": "Je confirme ces paramètres"
+            }
+          },
+          "resume": {
+            "title": "Reprendre l'accord enregistré",
+            "description": "Mode {mode}. Paramètres déjà approuvés : consigne | marche (1/0) | nuit (1/0).\n\n{settings}\n\nReprendre sans modifier l'accord existant.",
+            "data": {
+              "confirmed": "Je confirme la reprise"
+            }
+          },
+          "reapprove": {
+            "title": "Remplacer explicitement l'accord incompatible",
+            "description": "L'ancien accord (mode {old_mode}) n'est plus compatible avec le mode ou les limites actuelles. Il sera conservé dans l'historique.\n\nAncien accord :\n{old_settings}\n\nNouvel accord (mode {mode}) :\n{settings}\n\nValeurs : consigne | marche (1/0) | nuit (1/0). Aucun changement de mode ni nouvelle coupure.",
+            "data": {
+              "confirmed": "Je confirme le nouvel accord"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation nécessaire.",
+          "invalid_source": "Cette source est indisponible.",
+          "invalid_settings": "Paramètres invalides.",
+          "still_blocked": "La récupération reste bloquée."
+        },
+        "abort": {
+          "unavailable": "La réparation a échoué ou les données ont changé. Ouvrez à nouveau l'alerte actuelle."
+        }
+      }
     },
     "await_manual_confirmation": {
-      "title": "Réalimentation manuelle à confirmer",
-      "description": "Les protections de récupération restent actives. Les obligations sauvegardées ne sont pas supprimées par cette alerte."
+      "title": "Confirmer la remise sous tension manuelle",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Reprise manuelle",
+            "description": "Mode {mode}. Réglages sauvegardés : consigne °C | activation | nuit.\n{settings}\nrestore : confirmez que le Flexa est de nouveau alimenté et demandez la restauration. cancel : annuler uniquement avant les étapes de restauration et si les réglages actuels correspondent exactement à la sauvegarde. Aucun ordre électrique ne sera envoyé.",
+            "data": {
+              "action": "Action (restore / cancel)",
+              "confirmed": "Je confirme l’action sélectionnée"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation requise.",
+          "still_blocked": "Récupération toujours bloquée."
+        },
+        "abort": {
+          "unavailable": "Action refusée. Vérifiez le Flexa, puis rouvrez la réparation actuelle."
+        }
+      }
     },
     "intervention_required": {
       "title": "Récupération nécessitant une intervention",

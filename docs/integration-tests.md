@@ -488,3 +488,7 @@ The native bridge recognizes the existing global hold or recoverable storage los
 ### Native supervision and notifications
 
 Diagnostic sensors and downloadable diagnostics reuse runtime samples and persistent statistics. Unknown Tacto presence is not reported as absence. Notifications are optional, configured through the native options flow, and sent only on transitions via a bounded independent worker; failures cannot block register control. Tests cover passive observations, redaction, notification deduplication/failure, disabled notifications, and cumulative statistics after restart. The mobile service is restricted to notify.mobile_app_* and the message text is currently English. Full frontend and notification service validation remain in system testing.
+
+### Remaining native repair routes
+
+Manual no-switch confirmation resumes the persisted coordinator under startup/maintenance ownership; cancellation verifies unchanged settings before clearing. Legacy-only and interrupted prepared checkpoints use explicit existing incident-based settings review (no new cut, archive before restoration). French HA language selects French notification messages. Real-storage tests exercise confirmation, cancellation refusal, both single-source reviews and French delivery. The component suite does not establish full frontend or physical behavior.

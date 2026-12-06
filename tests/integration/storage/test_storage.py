@@ -6358,3 +6358,109 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_runtime(fresh, samples=True)
         self.assertGreater(AirzoneDiagnostic(fresh, "operations").native_value, before)
         self.assertEqual(AirzoneDiagnostic(fresh, "errors").native_value, 0)
+
+    async def manual_native_fixture(self):
+        self.switch_id = None
+        hass = self.new_hass()
+        inventory = self.inventory(hass)
+        await inventory.provision_new(switch_id=None, confirmed_new=True)
+        journals = inventory.open_journals(switch_id=None, zones=(1,))
+        bus = self.runtime_bus()
+        manager = CommandManager(bus)
+        async def sleep(seconds):
+            await asyncio.sleep(0)
+        executor = MaintenanceExecutor(manager, journals.legacy, sleep=sleep)
+        recovery = DurableRecovery(manager, None, executor, (1,),
+            journals.checkpoints, journals.power, controller_id=self.controller_id,
+            switch_id=None, sleep=sleep)
+        checkpoint = await recovery.prepare_manual(self.settings, approved_mode=4)
+        startup = DurableStartup(manager, None, journals.power, recovery,
+            journals.checkpoints, journals.legacy, journals.incidents, inventory=inventory)
+        self.assertEqual(await startup.run(), "await_manual_confirmation")
+        bridge = self.native_power_bridge(startup)
+        self.addAsyncCleanup(bridge.close)
+        bridge.publish("await_manual_confirmation")
+        return startup, bus, checkpoint, bridge
+
+    async def test_native_manual_recovery_confirms_and_restores_without_switch(self):
+        startup, bus, checkpoint, bridge = await self.manual_native_fixture()
+        bus.words[259] = 230
+        flow = await self.make_native_flow(bridge)
+        form = await flow.async_step_init()
+        self.assertEqual(form["step_id"], "confirm")
+        self.assertIn("22.0", form["description_placeholders"]["settings"])
+        self.assertEqual((await flow.async_step_confirm({"action": "restore",
+            "confirmed": False}))["errors"], {"confirmed": "confirmation_required"})
+        self.assertEqual(bus.writes, [])
+        result = await flow.async_step_confirm({"action": "restore", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(bridge.status, "normal")
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertEqual(bus.words[259], 220)
+        self.assertFalse(startup.manager.suspended)
+
+    async def test_native_manual_cancel_only_when_saved_settings_match(self):
+        startup, bus, checkpoint, bridge = await self.manual_native_fixture()
+        bus.words[259] = 230
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        result = await flow.async_step_confirm({"action": "cancel", "confirmed": True})
+        self.assertEqual(result["type"], "abort")
+        self.assertEqual(await startup.checkpoints.load(), checkpoint)
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(bus.writes, [])
+        bus.words[259] = 220
+        bus.words[256] = checkpoint.settings[0].state
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        result = await flow.async_step_confirm({"action": "cancel", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(bridge.status, "normal")
+        self.assertEqual(bus.writes, [])
+
+    async def test_native_legacy_and_interrupted_preparation_review_without_cut(self):
+        for status in ("legacy_recovery", "interrupted_preparation"):
+            with self.subTest(status=status):
+                self.entry_id = status
+                journals = await self.provision_inventory()
+                if status == "legacy_recovery":
+                    await journals.legacy.save([asdict(z) for z in self.settings])
+                else:
+                    await self.seed_checkpoint("prepared")
+                startup, bus, switch = self.strict_startup()
+                self.assertEqual(await startup.run(), status)
+                bridge = self.native_settings_bridge(startup, switch)
+                self.addAsyncCleanup(bridge.close)
+                bridge.publish(status)
+                flow = await self.make_native_flow(bridge)
+                form = await flow.async_step_init()
+                self.assertEqual(form["step_id"], "zone")
+                source = "2" if status == "legacy_recovery" else "1"
+                form = await flow.async_step_zone({"source": source})
+                self.assertEqual(form["step_id"], "confirm")
+                self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"],
+                                 "create_entry")
+                self.assertEqual(bridge.status, "normal")
+                self.assertIsNone(await startup.checkpoints.load())
+                self.assertIsNone(await startup.legacy.load())
+                self.assertEqual(bus.words[259], 220)
+                self.assertEqual(switch.calls, [])
+                self.assertFalse(startup.manager.suspended)
+
+    async def test_native_notifications_use_home_assistant_french_language(self):
+        from custom_components.airzone_flexa.supervision import TransitionNotifications
+        from unittest.mock import AsyncMock
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        self.hass.config.language = "fr"
+        notifications = TransitionNotifications(self.hass, "notify.mobile_app_test")
+        self.addAsyncCleanup(notifications.close)
+        send = AsyncMock()
+        with patch.object(type(self.hass.services), "async_call", send):
+            notifications.start()
+            notifications.observe(runtime)
+            runtime.presence.tracker.observe(0)
+            notifications.observe(runtime)
+            await asyncio.wait_for(notifications.queue.join(), 1)
+            self.assertEqual(send.await_count, 1)
+            self.assertIn("perte du Tacto confirmée", send.await_args.args[2]["message"])
+            await notifications.close()

@@ -56,9 +56,11 @@ class TransitionNotifications:
         if self.service and self.task is None:
             self.task = asyncio.create_task(self._run())
 
-    def _emit(self, message):
+    def _emit(self, message, french):
         if self.task is None:
             return
+        if getattr(self.hass.config, "language", "en").split("-")[0] == "fr":
+            message = french
         try:
             self.queue.put_nowait(message)
         except asyncio.QueueFull:
@@ -68,32 +70,36 @@ class TransitionNotifications:
         status = runtime.bridge.status if runtime.bridge else None
         if status is not None and status != self.last_status:
             if status not in ("normal", "degraded"):
-                self._emit("Recovery requires attention (" + status + "). Open Home Assistant Repairs.")
+                self._emit("Recovery requires attention (" + status + "). Open Home Assistant Repairs.",
+                           "Une intervention Airzone est nécessaire (" + status + "). Ouvrez Réparations dans Home Assistant.")
             elif self.last_status is not None and self.last_status not in ("normal", "degraded"):
-                self._emit("Recovery completed. Control resumed (" + status + ").")
+                self._emit("Recovery completed. Control resumed (" + status + ").",
+                           "Récupération terminée. Pilotage rétabli (" + ("normal" if status == "normal" else "dégradé") + ").")
             self.last_status = status
         tripped = runtime.poller.health.tripped
         if tripped != self.last_tripped:
             if tripped:
-                self._emit("Communication or all configured zones lost; control suspended.")
+                self._emit("Communication or all configured zones lost; control suspended.",
+                           "Communication ou toutes les zones perdues ; pilotage suspendu.")
             elif self.last_tripped:
-                self._emit("Communication health recovered.")
+                self._emit("Communication health recovered.", "Communication rétablie.")
             self.last_tripped = tripped
         for zone, record in runtime.presence.tracker.records.items():
             previous = self.last_zones.get(zone)
             if previous is not None:
                 if record.loss_count > previous.loss_count:
-                    self._emit(f"Zone {zone}: Tacto loss confirmed.")
+                    self._emit(f"Zone {zone}: Tacto loss confirmed.", f"Zone {zone} : perte du Tacto confirmée.")
                 if (previous.open_loss_at is not None and record.open_loss_at is None
                         and record.last_confirmed is True):
-                    self._emit(f"Zone {zone}: Tacto returned.")
+                    self._emit(f"Zone {zone}: Tacto returned.", f"Zone {zone} : Tacto de nouveau présent.")
             self.last_zones[zone] = record
         if runtime.guard is not None:
             for event in runtime.guard.drain_events():
                 if event == "switch_degraded":
-                    self._emit("Power switch unavailable or OFF. Automatic power cuts inhibited.")
+                    self._emit("Power switch unavailable or OFF. Automatic power cuts inhibited.",
+                               "Interrupteur d’alimentation indisponible ou éteint. Coupures automatiques interdites.")
                 elif event == "switch_recovered":
-                    self._emit("Power switch qualification recovered.")
+                    self._emit("Power switch qualification recovered.", "Qualification électrique rétablie.")
 
     async def _run(self):
         domain, service = self.service.split(".", 1)

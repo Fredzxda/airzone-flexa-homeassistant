@@ -23,6 +23,7 @@ from .power_repair_flow import PowerRepairFlow
 from .switch_change_repair import SwitchChangeRepair
 from .switch_change_flow import SwitchChangeFlow
 from .global_repair_flow import GlobalRepairAdapter, GlobalRecoveryFlow
+from .manual_repair_flow import ManualRepair, ManualRecoveryFlow
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "airzone_flexa"
@@ -30,10 +31,11 @@ DATA_REPAIRS = "airzone_flexa_repair_bridges"
 RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
          "settings_recovery_required", "inventory_repaired", "power_repaired", "switch_repaired"}
 STORAGE = {"inventory_damage", "incident_journal_damage"}
-SETTINGS = {"conflicting_settings", "settings_damage"}
+SETTINGS = {"conflicting_settings", "settings_damage", "legacy_recovery", "interrupted_preparation"}
+MANUAL = {"await_manual_confirmation"}
 POWER = {"power_journal_damage", "switch_intervention"}
 GLOBAL = {"global_recovery"}
-ACTIONS = RETRY | STORAGE | SETTINGS | POWER | GLOBAL | {"incident_history_review"}
+ACTIONS = RETRY | STORAGE | SETTINGS | POWER | GLOBAL | MANUAL | {"incident_history_review"}
 KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
     "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
     "intervention_required", "settings_damage", "power_journal_damage",
@@ -87,13 +89,13 @@ class RepairsBridge:
         self.status = status
         fixable = (status in ACTIONS
                    and (status not in SETTINGS or self.verify_settings_power is not None)
-                   and (status not in POWER | GLOBAL or self.verify_power_controller is not None))
+                   and (status not in POWER | GLOBAL | MANUAL or self.verify_power_controller is not None))
         translation = status
         if not fixable and status in SETTINGS:
             translation = "settings_review_unavailable"
         elif not fixable and status in POWER:
             translation = "power_review_unavailable"
-        elif not fixable and status in GLOBAL:
+        elif not fixable and status in GLOBAL | MANUAL:
             translation = "global_blocked"
         ir.async_create_issue(self.hass, DOMAIN, self.issue_id,
             is_fixable=fixable, is_persistent=False,
@@ -112,7 +114,7 @@ class RepairsBridge:
                 or issue_id != self.issue_id or status != self.status
                 or status not in ACTIONS
                 or (status in SETTINGS and self.verify_settings_power is None)
-                or (status in POWER | GLOBAL and self.verify_power_controller is None)
+                or (status in POWER | GLOBAL | MANUAL and self.verify_power_controller is None)
                 or "startup" not in self.startup.manager.suspension_reasons):
             raise RepairError("Stale or unavailable repair")
         if self.automatic is not None and self.automatic.task is not None and not self.automatic.task.done():
@@ -129,8 +131,11 @@ class RepairsBridge:
 
     def _settings_engine(self, status):
         zones = self.startup.checkpoints.identity["zones"]
-        cls = ConflictingSettingsRepair if status == "conflicting_settings" else MissingSettingsRepair
-        return cls(self.startup, zones, self.verify_settings_power)
+        if status == "settings_damage":
+            return MissingSettingsRepair(self.startup, zones, self.verify_settings_power)
+        return ConflictingSettingsRepair(self.startup, zones, self.verify_settings_power,
+            single_source={"legacy_recovery": "legacy",
+                           "interrupted_preparation": "prepared"}.get(status))
 
     def _power_engine(self):
         return PowerJournalRepair(self.startup, self.startup.checkpoints.identity["zones"],
@@ -189,6 +194,8 @@ class RepairsBridge:
     async def preview(self, issue_id, status):
         async with self.lock:
             self.require_current(issue_id, status)
+            if status in MANUAL:
+                return await ManualRepair(self.startup, self.verify_power_controller).preview()
             if status in RETRY:
                 return RetryPreview(self.startup.attempt_id,
                                     self.startup.manager.maintenance_epoch)
@@ -214,6 +221,17 @@ class RepairsBridge:
                     expected_epoch=preview.maintenance_epoch)
                 if result == "retry_superseded":
                     raise RepairError("Retry preview superseded")
+            elif status in MANUAL:
+                try:
+                    result = await ManualRepair(self.startup, self.verify_power_controller).apply(
+                        preview, action=action, confirmed=True)
+                except Exception:
+                    # If a confirmed manual restore advanced durable stages,
+                    # expose the ordinary retry rather than a stale manual form.
+                    checkpoint = await self.startup.checkpoints.load()
+                    if checkpoint is not None and checkpoint.stage not in ("prepared", "power_started"):
+                        self.publish("settings_recovery_required", rotate=True)
+                    raise
             elif status in STORAGE:
                 if preview is None:
                     raise RepairError("Missing evidence preview")
@@ -244,7 +262,7 @@ class RepairsBridge:
             # A retry confirmation is single-use, even when the same fault
             # persists. Close this flow and publish a fresh issue for the next
             # deliberate attempt; queued confirmations cannot repeat it.
-            self.publish(await self._route(result), rotate=status in RETRY)
+            self.publish(await self._route(result), rotate=status in RETRY | MANUAL)
             return self.issue_id != issue_id
 
     async def close(self):
@@ -330,6 +348,8 @@ async def async_create_fix_flow(hass, issue_id, data):
         bridge.require_current(issue_id, status)
     except RepairError:
         return UnavailableRepairFlow()
+    if status in MANUAL:
+        return ManualRecoveryFlow(bridge, issue_id, status)
     if status in GLOBAL:
         return GlobalRecoveryFlow(bridge, issue_id, status)
     if status in SETTINGS:
