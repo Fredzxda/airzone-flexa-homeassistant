@@ -12,7 +12,10 @@ from .durable_startup import DurableStartup
 from .journal_inventory import JournalInventory
 from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
-from .poller import Poller
+from .poller import Poller, Sample
+from .registers import (SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
+                        ZONE_CURRENT, ZONE_MIN, ZONE_MAX, zone_address, presence_mask)
+from homeassistant.exceptions import HomeAssistantError
 from .power import PowerController
 from .power_switch import EntityPowerSwitch
 from .presence import PresenceTracker
@@ -115,6 +118,64 @@ class AirzoneRuntime:
         self.started = False
         self.closed = False
         self.close_lock = asyncio.Lock()
+        self.listeners = set()
+        self.last_publication = None
+
+    @property
+    def control_available(self):
+        return (self.started and not self.closed and self.bridge is not None
+                and self.bridge.status in TERMINAL and not self.manager.suspended
+                and self.poller.maintenance_epoch == self.manager.maintenance_epoch)
+
+    def sample(self, address):
+        if not self.control_available:
+            return None
+        sample = self.poller.samples.get(address)
+        if sample is None or sample.value is None:
+            return None
+        interval = self.poller.health_interval if address == ZONE_PRESENCE else self.poller.fast_interval
+        if not 0 <= asyncio.get_running_loop().time() - sample.timestamp <= 2 * interval:
+            return None
+        return sample.value
+
+    def zone_available(self, zone):
+        presence = self.sample(ZONE_PRESENCE)
+        if zone not in self.config.zones or presence is None or not presence & presence_mask((zone,)):
+            return False
+        return all(self.sample(zone_address(zone, offset)) is not None for offset in
+                   (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX))
+
+    def subscribe(self, callback):
+        self.listeners.add(callback)
+        return lambda: self.listeners.discard(callback)
+
+    def publish_state(self):
+        # Deduplicate scheduler ticks and include freshness/suspension changes.
+        signature = (self.control_available, tuple(sorted(
+            (address, self.sample(address)) for address in self.poller.samples)))
+        if signature != self.last_publication:
+            self.last_publication = signature
+            for callback in tuple(self.listeners):
+                callback()
+
+    async def command(self, address, *, value, mask=0xffff, zone=None):
+        """Use only the shared verified command manager for entity writes."""
+        if not self.control_available or (zone is not None and not self.zone_available(zone)):
+            raise HomeAssistantError("Airzone control unavailable")
+        generation = self.manager.generation
+        result = await self.manager.execute(address, value=value, mask=mask,
+            presence_mask=0 if zone is None else presence_mask((zone,)),
+            timeout=120)
+        if (result.status != "confirmed" or not self.control_available
+                or generation != self.manager.generation):
+            # Do not publish a stale/superseded write or hide a later command.
+            if result.status not in ("superseded", "suspended"):
+                self.poller.due[SYSTEM_MODE if zone is None else zone_address(zone, ZONE_STATE)] = 0
+            raise HomeAssistantError(f"Airzone command not confirmed: {result.status}")
+        # Result is a verified readback, not an optimistic requested value.
+        self.poller.samples[address] = Sample(result.value, asyncio.get_running_loop().time())
+        self.publish_state()
+        return result.value
 
     async def verify_controller(self, owner):
         # No serial number is available in the supported legacy map.
@@ -175,6 +236,7 @@ class AirzoneRuntime:
             while not self.closed:
                 if self.bridge.status in TERMINAL and "startup" not in self.manager.suspension_reasons:
                     await self.step()
+                self.publish_state()
                 await asyncio.sleep(self.poll_interval)
         except asyncio.CancelledError:
             raise
@@ -182,6 +244,7 @@ class AirzoneRuntime:
             self.manager.suspend(reason="startup")
             if not self.closed and self.bridge is not None:
                 self.bridge.publish("intervention_required")
+                self.publish_state()
             _LOGGER.exception("Airzone runtime stopped after an unexpected failure")
 
     async def step(self):
@@ -217,6 +280,7 @@ class AirzoneRuntime:
             if self.closed:
                 return
             self.closed = True
+            self.publish_state()
             try:
                 if self.task is not None:
                     self.task.cancel()
@@ -236,3 +300,4 @@ class AirzoneRuntime:
                     await self.statistics.close()
                 finally:
                     self.transport.close()
+                    self.listeners.clear()

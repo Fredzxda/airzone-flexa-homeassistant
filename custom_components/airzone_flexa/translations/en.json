@@ -25,5 +25,18 @@
       "already_configured": "This controller endpoint is already configured.",
       "already_in_progress": "Configuration for this controller is already in progress."
     }
+  },
+  "entity": {
+    "select": {
+      "system_mode": {
+        "name": "System mode",
+        "state": {
+          "off": "Off",
+          "cool": "Cooling",
+          "fan": "Ventilation",
+          "heat": "Heating"
+        }
+      }
+    }
   }
 }

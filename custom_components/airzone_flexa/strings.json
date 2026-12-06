@@ -430,5 +430,18 @@
         }
       }
     }
+  },
+  "entity": {
+    "select": {
+      "system_mode": {
+        "name": "System mode",
+        "state": {
+          "off": "Off",
+          "cool": "Cooling",
+          "fan": "Ventilation",
+          "heat": "Heating"
+        }
+      }
+    }
   }
 }

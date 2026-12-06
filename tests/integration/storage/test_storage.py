@@ -5978,14 +5978,20 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         cls = AirzoneRuntime
         def factory(hass, entry_id, config):
             return cls(hass, entry_id, config, transport=bus, poll_interval=.01)
-        with patch("custom_components.airzone_flexa.runtime.AirzoneRuntime", side_effect=factory):
+        from unittest.mock import AsyncMock
+        entries = SimpleNamespace(async_forward_entry_setups=AsyncMock(),
+                                  async_unload_platforms=AsyncMock(return_value=True))
+        with patch.object(self.hass, "config_entries", entries), patch(
+                "custom_components.airzone_flexa.runtime.AirzoneRuntime", side_effect=factory):
             self.assertTrue(await async_setup_entry(self.hass, entry))
-        runtime = entry.runtime_data
-        try:
-            await self.wait_runtime(runtime, samples=True)
-            self.assertEqual(runtime.bridge.status, "normal")
-        finally:
-            self.assertTrue(await async_unload_entry(self.hass, entry))
+            runtime = entry.runtime_data
+            try:
+                await self.wait_runtime(runtime, samples=True)
+                self.assertEqual(runtime.bridge.status, "normal")
+                entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["climate", "select"])
+            finally:
+                self.assertTrue(await async_unload_entry(self.hass, entry))
+            entries.async_unload_platforms.assert_awaited_once_with(entry, ["climate", "select"])
         self.assertIsNone(entry.runtime_data)
         self.assertTrue(bus.closed)
 
@@ -6070,3 +6076,101 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                                             result["data"]["provision_token"]))
         self.assertFalse(await provision_once(self.hass, self.entry_id, config,
                                              result["data"]["provision_token"]))
+
+    async def native_climate_fixture(self):
+        from custom_components.airzone_flexa.climate import AirzoneZone
+        from custom_components.airzone_flexa.select import AirzoneSystemMode
+        await self.inventory(self.hass).provision_new(switch_id=None, confirmed_new=True)
+        bus = self.runtime_bus()
+        bus.words[266] = 234
+        bus.words[256] = 0x806
+        bus.words[0] = 0x8004
+        runtime = AirzoneRuntime(self.hass, self.entry_id, self.runtime_config(),
+                                 transport=bus, poll_interval=.01)
+        await runtime.start()
+        self.addAsyncCleanup(runtime.close)
+        await self.wait_runtime(runtime, samples=True)
+        return runtime, bus, AirzoneZone(runtime, 1), AirzoneSystemMode(runtime)
+
+    async def test_native_climate_uses_burst_samples_without_optimistic_state(self):
+        from homeassistant.components.climate import HVACMode
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        self.assertTrue(climate.available)
+        self.assertEqual(climate.hvac_mode, HVACMode.AUTO)
+        self.assertEqual(climate.current_temperature, 23.4)
+        self.assertEqual(climate.target_temperature, 22.0)
+        self.assertEqual((climate.min_temp, climate.max_temp), (18.0, 30.0))
+        self.assertEqual(mode.current_option, "heat")
+        self.assertEqual(bus.reads[:3], [(9, 1), (0, 1), (256, 11)])
+        await climate.async_set_temperature(temperature=22.5)
+        self.assertEqual(bus.words[259], 225)
+        self.assertEqual(climate.target_temperature, 22.5)
+        self.assertEqual(bus.writes, [(259, 225)])
+        self.assertTrue(climate.available)
+
+    async def test_native_climate_zone_and_global_commands_preserve_unrelated_bits(self):
+        from homeassistant.components.climate import HVACMode
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        await climate.async_turn_off()
+        self.assertEqual(bus.words[256], 0x802)
+        self.assertEqual(climate.hvac_mode, HVACMode.OFF)
+        self.assertEqual(bus.words[0], 0x8004)
+        await climate.async_set_preset_mode("sleep")
+        self.assertEqual(bus.words[256], 0x803)
+        await climate.async_turn_on()
+        self.assertEqual(bus.words[256], 0x807)
+        await mode.async_select_option("cool")
+        self.assertEqual(bus.words[0], 0x8001)
+        self.assertEqual(mode.current_option, "cool")
+        self.assertEqual(climate.hvac_mode, HVACMode.AUTO)
+
+    async def test_native_climate_invalid_or_blocked_commands_never_write(self):
+        from homeassistant.exceptions import HomeAssistantError
+        from homeassistant.components.climate import HVACMode
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        for value in (17.5, 30.5, 22.1, float("nan")):
+            with self.assertRaises(HomeAssistantError):
+                await climate.async_set_temperature(temperature=value)
+        with self.assertRaises(HomeAssistantError):
+            await climate.async_set_hvac_mode(HVACMode.HEAT)
+        runtime.manager.suspend(reason="startup")
+        self.assertFalse(climate.available)
+        self.assertFalse(mode.available)
+        with self.assertRaises(HomeAssistantError):
+            await climate.async_turn_on()
+        with self.assertRaises(HomeAssistantError):
+            await mode.async_select_option("off")
+        self.assertEqual(bus.writes, [])
+
+    async def test_native_climate_missing_or_stale_zone_samples_disable_control(self):
+        from custom_components.airzone_flexa.poller import Sample
+        from homeassistant.exceptions import HomeAssistantError
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        runtime.poller.samples[259] = Sample(220, asyncio.get_running_loop().time() - 1000)
+        self.assertFalse(climate.available)
+        self.assertIsNone(climate.target_temperature)
+        with self.assertRaises(HomeAssistantError):
+            await climate.async_set_temperature(temperature=23)
+        self.assertEqual(bus.writes, [])
+        runtime.poller.samples[259] = Sample(220, asyncio.get_running_loop().time())
+        runtime.poller.samples[9] = Sample(0, asyncio.get_running_loop().time())
+        self.assertFalse(climate.available)
+        with self.assertRaises(HomeAssistantError):
+            await climate.async_turn_off()
+        self.assertEqual(bus.writes, [])
+
+    async def test_native_platforms_create_one_climate_per_zone_and_one_global_mode(self):
+        from custom_components.airzone_flexa.climate import async_setup_entry as setup_climate
+        from custom_components.airzone_flexa.select import async_setup_entry as setup_select
+        config = RuntimeConfig(self.controller_id, "127.0.0.1", (1, 3, 6))
+        runtime = AirzoneRuntime(self.hass, self.entry_id, config, transport=self.runtime_bus())
+        self.addAsyncCleanup(runtime.close)
+        entry = SimpleNamespace(runtime_data=runtime)
+        climates, modes = [], []
+        await setup_climate(self.hass, entry, climates.extend)
+        await setup_select(self.hass, entry, modes.extend)
+        self.assertEqual([entity.zone for entity in climates], [1, 3, 6])
+        self.assertEqual(len({entity.unique_id for entity in climates}), 3)
+        self.assertEqual(len(modes), 1)
+        self.assertTrue(all(not entity.should_poll for entity in [*climates, *modes]))
+        self.assertTrue(all(not entity.available for entity in [*climates, *modes]))

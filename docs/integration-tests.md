@@ -476,3 +476,7 @@ The real-storage suite now constructs the production runtime with isolated HA st
 ### Native configuration
 
 The configuration flow validates a fixed IP/port/device binding and configured zones using read-only Modbus reads. A confirmed optional switch must already be ON. One-use durable provisioning tickets bind the exact scope and claim the config entry before creating journals; interrupted initialization and later loss never recreate an existing installation. Tests cover ticket reuse, interrupted claim, read-only validation and the native form. The controller identity is operator-confirmed network binding, not a verified serial number; native repair engines still independently verify live mode/presence.
+
+### Native climate and shared system mode
+
+Each configured zone receives one non-polling climate entity (AUTO/OFF, 0.5 degree target, none/sleep preset), plus one controller-wide mode select. Fresh presence and register samples are required; commands use verified read-modify-write/readback and preserve unrelated bits. No claimed physical damper/HVAC action, separate per-zone system mode, or extra periodic Modbus traffic. The legacy read alias 2 maps to heat; heat writes 4. Component tests exercise burst-backed state, masked writes, missing/stale samples, blocked commands, and multi-zone platform construction. HA frontend registration and physical behavior still require system validation.

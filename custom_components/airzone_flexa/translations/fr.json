@@ -430,5 +430,18 @@
         }
       }
     }
+  },
+  "entity": {
+    "select": {
+      "system_mode": {
+        "name": "Mode de fonctionnement",
+        "state": {
+          "off": "Arrêt",
+          "cool": "Climatisation",
+          "fan": "Ventilation",
+          "heat": "Chauffage"
+        }
+      }
+    }
   }
 }
