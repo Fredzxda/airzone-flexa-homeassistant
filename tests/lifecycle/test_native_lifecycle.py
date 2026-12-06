@@ -189,6 +189,28 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         result = await repair.async_step_confirm({
             "action": "power_restored_manually", "confirmed": True})
         self.assertEqual(result["type"], "create_entry")
+        # Switch repair retires the old identity, but deliberately leaves
+        # startup suspended until the separate explicit retry. A successful
+        # Repairs form is not the same as a completed startup.
+        self.assertEqual(fresh.bridge.status, "switch_repaired")
+        self.assertEqual(fresh.manager.suspension_reasons, {"startup"})
+        self.assertFalse(fresh.control_available)
+        self.assertFalse(any(fresh.zone_available(z) for z in range(1, 7)))
+        self.assertEqual(await fresh.journals.power.raw_marker(),
+                         {"pending": False, "switch_id": switch, "incoherent": True})
+        self.assertIsNone(await fresh.journals.incidents.current_incident())
+        self.assertEqual(self.server.power_events, [])
+        retry_issue = fresh.bridge.issue_id
+        self.assertIsNotNone(retry_issue)
+        self.assertNotEqual(retry_issue, issue)
+        retry = await async_create_fix_flow(self.hass, retry_issue, {
+            "entry_id": entry.entry_id, "status": "switch_repaired"})
+        form = await retry.async_step_init()
+        self.assertEqual(form["step_id"], "confirm")
+        result = await retry.async_step_confirm({"confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(fresh.bridge.status, "degraded")
+        self.assertNotIn("startup", fresh.manager.suspension_reasons)
         await self.until(lambda: all(fresh.zone_available(z) for z in range(1, 7)))
         self.assertEqual((await fresh.journals.power.raw_marker())["switch_id"], switch)
         self.assertFalse(fresh.guard.can_restart(fresh.power.clock()))
