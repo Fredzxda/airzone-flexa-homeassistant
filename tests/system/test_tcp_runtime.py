@@ -1,5 +1,6 @@
 """Production Modbus transport + native runtime + real HA journals over TCP."""
 import asyncio
+import sys
 from tempfile import TemporaryDirectory
 from dataclasses import replace
 from types import SimpleNamespace
@@ -40,6 +41,14 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             while not condition():
                 await asyncio.sleep(.01)
 
+    def trace(self, phase, runtime):
+        print(f"\n[system phase] {phase}; status={runtime.bridge.status}; "
+              f"suspensions={sorted(runtime.manager.suspension_reasons)}; "
+              f"requests={len(self.server.requests)}; "
+              f"power_events={self.server.power_events}; "
+              f"connections={len(self.server.connections)}",
+              file=sys.stderr, flush=True)
+
     async def runtime(self, *, provision=True, electrical=False):
         if provision:
             await self.inventory.provision_new(switch_id=self.config.switch_id,
@@ -59,6 +68,9 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             runtime.power.sleep = fast_sleep
             runtime.recovery.sleep = fast_sleep
             runtime.recovery.executor.sleep = fast_sleep
+            # A simulated controller boots immediately. Never spend the
+            # production three-minute return window on a failed test.
+            runtime.recovery.wait_seconds = 10
         await runtime.start()
         return runtime
 
@@ -243,15 +255,22 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PowerError):
             runtime.power.require_restart_allowed()
         self.assertEqual(self.electrical_calls, [])
-        await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()), timeout=45)
+        self.trace("waiting for real switch qualification", runtime)
+        await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()), timeout=50)
+        self.trace("switch qualified", runtime)
         self.assertGreaterEqual(runtime.power.clock() - runtime.guard.on_since, 30)
         self.assertGreaterEqual(runtime.guard.good_reads, 2)
         mode, saved = runtime.confirmed.snapshot(max_age=60)
         self.assertEqual((mode, saved), (4, settings))
         # Call the same durable coordinator that the new-maintenance runtime
         # adapter will invoke. Hold startup lock during the entire operation.
-        async with runtime.startup.lock:
-            self.assertEqual(await runtime.recovery.run(saved, approved_mode=mode), [])
+        self.trace("starting durable recovery", runtime)
+        try:
+            async with asyncio.timeout(30):
+                async with runtime.startup.lock:
+                    self.assertEqual(await runtime.recovery.run(saved, approved_mode=mode), [])
+        finally:
+            self.trace("durable recovery returned or failed", runtime)
         self.assertEqual(self.electrical_calls, [False, True])
         self.assertEqual(self.server.power_events, [False, True])
         self.assertEqual(self.electrical_evidence[0][2].settings, settings)
@@ -262,7 +281,9 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(10, runtime.test_delays)
         self.assertGreaterEqual(runtime.test_delays.count(30), 2)
         self.assertFalse(runtime.guard.can_restart(runtime.power.clock()))
+        self.trace("waiting for fresh ordinary samples", runtime)
         await self.ready(runtime)
+        self.trace("ordinary control resumed", runtime)
         self.assertFalse(runtime.manager.suspended)
         self.assertTrue(all(r.loss_count == 0 for r in runtime.presence.tracker.records.values()))
 
@@ -317,3 +338,21 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             ((r.address in (0, 9) and r.argument == 1) or
              (r.address in {z * 256 for z in self.config.zones} and r.argument == 11))
              for r in self.server.requests[start:]))
+
+    async def test_transport_reopens_after_peer_closes_existing_tcp_connection(self):
+        transport = ModbusTransport("127.0.0.1", port=self.server.port, gap=.2)
+        self.addCleanup(transport.close)
+        self.assertEqual(await transport.read(9), 63)
+        self.assertEqual(len(self.server.connections), 1)
+        self.server.set_power(False)
+        await self.until(lambda: not transport.client.connected, timeout=5)
+        await self.until(lambda: not self.server.connections, timeout=5)
+        self.server.set_power(True)
+        # There must be no connection before an owned request is made.
+        await asyncio.sleep(.3)
+        self.assertFalse(transport.client.connected)
+        self.assertEqual(len(self.server.connections), 0)
+        self.assertEqual(await transport.read(9), 63)
+        self.assertEqual(len(self.server.connections), 1)
+        transport.close()
+        await self.until(lambda: not self.server.connections, timeout=5)

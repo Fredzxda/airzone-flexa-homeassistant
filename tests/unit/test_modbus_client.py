@@ -29,7 +29,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.transport = ModbusTransport("127.0.0.1", gap=0)
 
     async def test_unit_and_burst_arguments(self):
-        self.factory.assert_called_once_with("127.0.0.1", port=502, timeout=3.0, retries=0)
+        self.factory.assert_called_once_with("127.0.0.1", port=502, timeout=3.0,
+                                             retries=0, reconnect_delay=0)
         self.assertEqual(await self.transport.read(259), 220)
         self.client.read_holding_registers.assert_awaited_once_with(259, device_id=1, count=1)
         self.client.read_holding_registers.reset_mock()

@@ -30,3 +30,15 @@ The fresh recovery test currently invokes the durable coordinator directly.
 Remaining fixed milestone-4 coverage: full HA platform/flow lifecycle and
 fresh maintenance request wiring through the runtime/native interface. This model is not a thermal/physical Flexa
 emulator and cannot establish actual damper movement or RF timing.
+
+### Bounded electrical test execution
+
+The production transport disables autonomous pymodbus reconnects: the next
+paced request owns reconnect, just as the command manager owns retries.
+An explicit TCP test verifies that a peer disconnect does not create an
+unowned connection. Simulator teardown closes client sockets before waiting
+for the listener, with a five-second cleanup deadline. Electrical tests keep
+the actual 30-second qualification gate but bound simulated Tacto return to
+ten seconds and fresh recovery to thirty seconds. Phase diagnostics distinguish
+qualification, maintenance and post-maintenance polling. The suite-wide
+240-second timeout is unchanged.

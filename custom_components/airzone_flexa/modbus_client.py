@@ -12,8 +12,11 @@ class ModbusTransport:
 
     def __init__(self, host: str, *, port=502, device_id=1,
                  timeout=3.0, gap=0.2):
+        # The command manager is the only reconnect/retry owner. An
+        # autonomous pymodbus reconnect can race the next paced request
+        # after a physical power cut and leave an unowned TCP connection.
         self.client = AsyncModbusTcpClient(host, port=port, timeout=timeout,
-                                           retries=0)
+                                           retries=0, reconnect_delay=0)
         self.device_id = device_id
         self.timeout = timeout
         self.gap = gap

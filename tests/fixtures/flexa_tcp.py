@@ -66,11 +66,20 @@ class FlexaTCP:
     async def close(self):
         if self.server is not None:
             self.server.close()
-            await self.server.wait_closed()
+            # Python 3.14 waits for active connections in wait_closed().
+            # Close clients first, including connections not yet registered
+            # by our coroutine; otherwise cleanup itself can hang.
+            self.server.close_clients()
         for writer in tuple(self.connections):
             writer.close()
-        if self.tasks:
-            await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+        tasks = tuple(self.tasks)
+        for task in tasks:
+            task.cancel()
+        async with asyncio.timeout(5):
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if self.server is not None:
+                await self.server.wait_closed()
 
     async def _client(self, reader, writer):
         self.connections.add(writer)
