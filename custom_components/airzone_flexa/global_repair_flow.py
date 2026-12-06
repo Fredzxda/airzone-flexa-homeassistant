@@ -241,7 +241,7 @@ class GlobalRecoveryFlow(RepairsFlow):
         self.status = status
         self.actions = ()
         self.preview = None
-        self.source = None
+        self.selected_settings_source = None
         self.settings = None
 
     def _action_form(self, errors=None):
@@ -271,7 +271,7 @@ class GlobalRecoveryFlow(RepairsFlow):
         except Exception:
             _LOGGER.debug("Global recovery preview unavailable", exc_info=True)
             return self._action_form({"base": "still_blocked"})
-        self.source = None
+        self.selected_settings_source = None
         self.settings = None
         if GlobalRepairAdapter.sources(self.preview):
             return self._source_form()
@@ -287,11 +287,11 @@ class GlobalRecoveryFlow(RepairsFlow):
             return await self.async_step_init()
         if user_input is None:
             return self._source_form()
-        self.source = user_input.get("source")
-        if self.source not in GlobalRepairAdapter.sources(self.preview):
+        self.selected_settings_source = user_input.get("source")
+        if self.selected_settings_source not in GlobalRepairAdapter.sources(self.preview):
             return self._source_form({"source": "invalid_source"})
         self.settings = None
-        return self._custom_form() if self.source == "custom" else self._confirm_form()
+        return self._custom_form() if self.selected_settings_source == "custom" else self._confirm_form()
 
     def _custom_form(self, errors=None):
         fields = {}
@@ -304,7 +304,7 @@ class GlobalRecoveryFlow(RepairsFlow):
             description_placeholders={"summary": _summary(self.preview)}, errors=errors)
 
     async def async_step_custom(self, user_input=None):
-        if self.preview is None or self.source != "custom":
+        if self.preview is None or self.selected_settings_source != "custom":
             return await self.async_step_init()
         if user_input is None:
             return self._custom_form()
@@ -318,8 +318,8 @@ class GlobalRecoveryFlow(RepairsFlow):
 
     def _confirm_form(self, errors=None):
         summary = _summary(self.preview)
-        if self.source is not None:
-            summary += f"\nsource: {self.source}"
+        if self.selected_settings_source is not None:
+            summary += f"\nsource: {self.selected_settings_source}"
         if self.settings is not None:
             summary += "\n" + _settings_summary(self.settings)
         return self.async_show_form(step_id="confirm", data_schema=vol.Schema({
@@ -335,7 +335,7 @@ class GlobalRecoveryFlow(RepairsFlow):
             return self._confirm_form({"confirmed": "confirmation_required"})
         try:
             changed = await self.bridge.global_apply(self.issue_id, self.status,
-                self.preview, confirmed=True, source=self.source, settings=self.settings)
+                self.preview, confirmed=True, source=self.selected_settings_source, settings=self.settings)
         except Exception:
             _LOGGER.debug("Global recovery action refused", exc_info=True)
             return self.async_abort(reason="unavailable")

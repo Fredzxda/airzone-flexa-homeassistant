@@ -6224,6 +6224,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         first = await self.make_native_flow(bridge)
         second = await self.make_native_flow(bridge)
         for flow in (first, second):
+            flow.context["source"] = "repair_test"
             await flow.async_step_init()
             form = await flow.async_step_action({"action": "approve"})
             self.assertEqual(form["step_id"], "source")
@@ -6231,6 +6232,8 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
                              {"source": "invalid_source"})
             form = await flow.async_step_source({"source": "saved_approval"})
             self.assertEqual(form["step_id"], "confirm")
+            self.assertEqual(flow.source, "repair_test")
+            self.assertEqual(flow.selected_settings_source, "saved_approval")
         self.assertEqual((await first.async_step_confirm({"confirmed": True}))["type"], "create_entry")
         self.assertNotEqual(bridge.issue_id, old_id)
         self.assertEqual((await second.async_step_confirm({"confirmed": True}))["type"], "abort")
@@ -6241,6 +6244,8 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_global_recovery_pending_on_precedes_archive_review(self):
         startup, bus, switch, original, repair = await self.global_power_fixture(pending=True)
+        # Simulate the outstanding power obligation, not an already ON switch.
+        switch.enabled = False
         bridge = self.native_power_bridge(startup)
         self.addAsyncCleanup(bridge.close)
         bridge.publish("global_recovery")
