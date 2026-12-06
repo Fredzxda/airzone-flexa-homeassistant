@@ -1,0 +1,152 @@
+"""Native HA loader, config-entry manager, real platforms, services and TCP.
+
+Only the loopback installation identity restriction is bypassed. No mocked
+config-entry forwarding, entity platform, service registry, transport or disk.
+"""
+import asyncio
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from homeassistant import loader
+from homeassistant.bootstrap import async_load_base_functionality
+from homeassistant.config_entries import ConfigEntries, ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
+
+from custom_components.airzone_flexa.repairs import async_create_fix_flow
+from tests.fixtures.flexa_tcp import FlexaTCP
+
+
+DOMAIN = "airzone_flexa"
+
+
+class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.hass = HomeAssistant(directory.name)
+        self.addAsyncCleanup(self.hass.async_stop, force=True)
+        self.server = await FlexaTCP().start()
+        self.addAsyncCleanup(self.server.close)
+        loader.async_setup(self.hass)
+        self.hass.config.skip_pip = True
+        self.hass.config_entries = ConfigEntries(self.hass, {})
+        await loader.async_get_custom_components(self.hass)
+        self.assertTrue(await async_load_base_functionality(self.hass))
+        self.assertTrue(await async_setup_component(self.hass, "homeassistant", {}))
+        self.assertTrue(await async_setup_component(self.hass, "persistent_notification", {}))
+        # Config flow deliberately rejects loopback for real installations.
+        self.identity = f"flexa:127.0.0.1:{self.server.port}:1"
+        for target in ("installation.endpoint_identity", "config_flow.endpoint_identity"):
+            mock = patch(f"custom_components.airzone_flexa.{target}",
+                         return_value=self.identity)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    async def until(self, condition, *, timeout=15):
+        async with asyncio.timeout(timeout):
+            while not condition():
+                await asyncio.sleep(.02)
+
+    def entity_id(self, domain, suffix):
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            domain, DOMAIN, f"{self.identity}_{suffix}")
+        self.assertIsNotNone(entity_id, f"Missing {domain}/{suffix}")
+        return entity_id
+
+    async def enroll(self):
+        manager = self.hass.config_entries
+        flow = await manager.flow.async_init(DOMAIN, context={"source": "user"})
+        self.assertEqual(flow["type"], "form")
+        result = await manager.flow.async_configure(flow["flow_id"], {
+            "host": "127.0.0.1", "port": self.server.port, "device_id": 1,
+            "zones": [str(z) for z in range(1, 7)], "confirmed_new": True})
+        self.assertEqual(result["type"], "create_entry")
+        entry = manager.async_entries(DOMAIN)[0]
+        self.assertEqual(entry.state, ConfigEntryState.LOADED, entry.reason)
+        self.addAsyncCleanup(self.unload, entry)
+        await self.ready(entry)
+        return entry
+
+    async def unload(self, entry):
+        if entry.state is ConfigEntryState.LOADED:
+            self.assertTrue(await self.hass.config_entries.async_unload(entry.entry_id))
+
+    async def ready(self, entry):
+        await self.until(lambda: all(entry.runtime_data.zone_available(z) for z in range(1, 7)))
+        self.assertEqual(entry.runtime_data.bridge.status, "normal")
+        await self.hass.async_block_till_done()
+
+    async def test_real_config_flow_platforms_reload_and_unload(self):
+        entry = await self.enroll()
+        runtime = entry.runtime_data
+        registry = er.async_get(self.hass)
+        entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+        ids = {e.unique_id: e.entity_id for e in entities}
+        self.assertEqual(sum(e.domain == "climate" for e in entities), 6)
+        self.assertEqual(sum(e.domain == "select" for e in entities), 1)
+        self.assertEqual(sum(e.domain == "button" for e in entities), 1)
+        self.assertEqual(sum(e.domain == "binary_sensor" for e in entities), 6)
+        self.assertGreaterEqual(sum(e.domain == "sensor" for e in entities), 12)
+        devices = dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
+        self.assertEqual(len(devices), 1)
+        climate = next(e.entity_id for e in entities if e.domain == "climate"
+                       and e.unique_id.endswith("_zone_1"))
+        await self.hass.services.async_call("climate", "set_temperature",
+            {"entity_id": climate, "temperature": 24.5}, blocking=True)
+        self.assertEqual(self.server.words[259], 245)
+        self.assertEqual(self.hass.states.get(climate).attributes["temperature"], 24.5)
+        self.assertFalse(runtime.auto_absence_enabled)
+        self.assertFalse(runtime.notifications.service)
+        self.assertTrue(await self.hass.config_entries.async_reload(entry.entry_id))
+        self.assertTrue(runtime.closed)
+        self.assertTrue(runtime.task.done())
+        self.assertFalse(runtime.listeners)
+        self.assertIsNone(runtime.remove_shutdown_job)
+        await self.ready(entry)
+        fresh = entry.runtime_data
+        self.assertIsNot(fresh, runtime)
+        self.assertEqual({e.unique_id: e.entity_id for e in
+            er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
+        self.assertEqual(self.hass.states.get(climate).attributes["temperature"], 24.5)
+        self.assertGreater(fresh.manager.statistics.cumulative.successes, 0)
+        await self.unload(entry)
+        self.assertEqual(entry.state, ConfigEntryState.NOT_LOADED)
+        self.assertTrue(fresh.closed)
+        self.assertTrue(fresh.task.done())
+        self.assertFalse(fresh.listeners)
+        self.assertIsNone(fresh.remove_shutdown_job)
+        before = len(self.server.requests)
+        await asyncio.sleep(.4)
+        self.assertEqual(len(self.server.requests), before)
+        self.assertEqual(self.server.power_events, [])
+
+    async def test_native_button_service_manual_repair_and_reload(self):
+        entry = await self.enroll()
+        runtime = entry.runtime_data
+        button = self.entity_id("button", "maintenance_request")
+        await self.hass.services.async_call("button", "press",
+            {"entity_id": button}, blocking=True)
+        await self.until(lambda: runtime.bridge.status == "await_manual_confirmation")
+        checkpoint = await runtime.journals.checkpoints.load()
+        self.assertIsNotNone(checkpoint)
+        self.assertIsNotNone(runtime.bridge.issue_id)
+        self.assertEqual(self.server.power_events, [])
+        self.assertTrue(await self.hass.config_entries.async_reload(entry.entry_id))
+        fresh = entry.runtime_data
+        await self.until(lambda: fresh.bridge.status == "await_manual_confirmation")
+        self.assertEqual(await fresh.journals.checkpoints.load(), checkpoint)
+        issue = fresh.bridge.issue_id
+        flow = await async_create_fix_flow(self.hass, issue,
+            {"entry_id": entry.entry_id, "status": "await_manual_confirmation"})
+        form = await flow.async_step_init()
+        self.assertEqual(form["step_id"], "confirm")
+        result = await flow.async_step_confirm({"action": "cancel", "confirmed": True})
+        self.assertEqual(result["type"], "create_entry")
+        await self.ready(entry)
+        self.assertIsNone(await fresh.journals.checkpoints.load())
+        self.assertIsNone(fresh.bridge.issue_id)
+        self.assertFalse(any(r.function == 6 for r in self.server.requests))
+        self.assertEqual(self.server.power_events, [])

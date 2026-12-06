@@ -3,7 +3,7 @@
 Run with Python 3.14 and the same HA/pymodbus versions as the storage suite:
 
 ```sh
-python -m pip install 'homeassistant==2026.11.0' 'pymodbus==3.12.1'
+python -m pip install 'homeassistant==2026.11.0' 'pymodbus==3.13.1'
 python -m unittest discover -s tests/system -v
 ```
 
@@ -53,3 +53,16 @@ that evidence; a new attempt after consumption requires a full return. The
 owned coordinator rechecks presence before OFF. System tests shorten policy
 and probe timing for the automatic-path tests only; production values remain
 unchanged. No additional periodic Modbus requests.
+
+### Native lifecycle suite
+
+A separate lifecycle job initializes HA's real base functionality, loader,
+config-entry manager, entity/device registries, platforms and service registry.
+It enrolls the loopback simulator through the native configuration flow,
+checks all platform types, calls climate/button services, reloads/unloads the
+entry and verifies stable entity IDs, durable manual repair and no orphan
+polling. The only installation predicate patched is loopback identity, which
+production deliberately rejects. HA's browser frontend and real physical
+controller remain release-stage checks. CI pins pymodbus to the HA 2026.11.0
+Modbus dependency version, 3.13.1; the custom integration declares its own
+requirement rather than loading the unrelated YAML Modbus integration.

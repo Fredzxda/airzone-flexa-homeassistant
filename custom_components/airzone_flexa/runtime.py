@@ -18,6 +18,7 @@ from .registers import (SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
                         ZONE_CURRENT, ZONE_MIN, ZONE_MAX, MODE_MASK,
                         zone_address, presence_mask)
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import HassJob
 from .power import PowerController
 from .power_switch import EntityPowerSwitch
 from .presence import PresenceTracker
@@ -101,7 +102,8 @@ class AirzoneRuntime:
                 raise ValueError("Power switch identity mismatch")
             self.guard = SwitchHealth(configured=True)
             self.power = PowerController(self.manager, switch, self.journals.power,
-                presence_lifecycle=self.presence, switch_health=self.guard)
+                presence_lifecycle=self.presence, switch_health=self.guard,
+                allow_new_cut=lambda: not self.closed)
             self.reconciliation = SwitchReconciliation(
                 self.power, self.journals.power, self._obligations_clear)
         elif switch is not None:
@@ -121,6 +123,7 @@ class AirzoneRuntime:
         self.started = False
         self.closed = False
         self.close_lock = asyncio.Lock()
+        self.remove_shutdown_job = None
         self.listeners = set()
         self.last_publication = None
         self.maintenance_task = None
@@ -350,6 +353,9 @@ class AirzoneRuntime:
             self.notifications.start()
             self.automatic.start()
             self.task = asyncio.create_task(self._run())
+            # Drain before HA stops accepting durable journal writes.
+            self.remove_shutdown_job = self.hass.async_add_shutdown_job(
+                HassJob(self.close, name="Airzone runtime shutdown"))
         except BaseException:
             await self.close()
             raise
@@ -428,6 +434,9 @@ class AirzoneRuntime:
             if self.closed:
                 return
             self.closed = True
+            if self.remove_shutdown_job is not None:
+                self.remove_shutdown_job()
+                self.remove_shutdown_job = None
             self.publish_state()
             try:
                 if self.task is not None:

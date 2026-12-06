@@ -1,8 +1,8 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-06. Validated baseline: `db7cfb9` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 229 real-storage
-integration tests, 12 TCP system tests; HACS and hassfest passed (536 tests).
+Updated 2026-12-06. Validated baseline: `ffe0815` on `dev/native-integration`.
+CI baseline: 277 unit tests, 23 conventional integration tests, 229 real-storage
+integration tests, 14 TCP system tests; HACS and hassfest passed (543 tests).
 
 ## Fixed scope and delivery rule
 
@@ -17,7 +17,7 @@ until its stated acceptance criteria pass.
 | 1. Recovery engine | Complete within component scope | Existing recovery, approvals, combined damage, durable evidence, fail-closed behavior; CI at `38b6d60`. |
 | 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
 | 3. Native Home Assistant integration | Complete within component scope (CI at `08173c6`) | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
-| 4. Complete system validation | In progress — native maintenance requests validated; optional automatic absence recovery implemented, pending CI | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
+| 4. Complete system validation | In progress — automatic absence recovery validated; native lifecycle suite implemented, pending CI | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
 | 5. Real hardware and release | Planned | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
 
 ## Completed milestone 3 delivery
@@ -52,11 +52,14 @@ switch services, six-zone restoration after fresh cut, ON-only interrupted
 startup, degraded control and passive real-time requalification. Native maintenance requests now use the same durable coordinator through
 an explicit HA button, with complete fresh snapshot, mode and electrical gate,
 serialized admission and no-switch manual preparation. Failed requests can
-only resume existing durable obligations. Remaining system acceptance includes
-full HA platform/flow lifecycle. The automatic absence policy is now opt-in:
+only resume existing durable obligations. The final system acceptance batch adds native loader/config-flow, platform,
+service, registry, reload/unload and manual repair lifecycle tests. The automatic absence policy is now opt-in:
 120 seconds of continuous confirmed absence, fresh complete pre-loss snapshot,
 qualified switch, no outstanding obligation, and a final owned presence check.
-Unknown communication never authorizes OFF. See tests/system/README.md.
+Unknown communication never authorizes OFF. The final lifecycle CI batch
+aligns pymodbus to HA 2026.11.0 (3.13.1), declares the direct requirement,
+and registers pre-stop runtime drain with no new cut during close. See
+tests/system/README.md. Real browser frontend and hardware remain milestone 5.
 
 ## Development rules
 

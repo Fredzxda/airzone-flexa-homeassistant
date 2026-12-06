@@ -5,12 +5,12 @@
     "@Fredzxda"
   ],
   "config_flow": true,
-  "dependencies": [
-    "modbus"
-  ],
   "documentation": "https://github.com/Fredzxda/airzone-flexa-homeassistant",
   "integration_type": "hub",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Fredzxda/airzone-flexa-homeassistant/issues",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "requirements": [
+    "pymodbus==3.13.1"
+  ]
 }

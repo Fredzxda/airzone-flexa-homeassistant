@@ -512,3 +512,14 @@ only continue an existing obligation through bounded startup recovery. The
 system suite now presses the button for the six-zone fresh cut, checks manual
 checkpoint reload and refuses stale settings or stop mode. Automatic new-cut
 policy is not implemented by this change; no new cut on communication failure.
+
+### Native lifecycle acceptance
+
+The separate HA lifecycle job exercises the real config-entry flow manager,
+loader, platforms, services and registries against the isolated TCP simulator.
+It checks identity retention, unload/reload, no orphan polling and manual
+maintenance repair after reload. Direct pymodbus requirement and all CI pins
+are aligned to the HA 2026.11.0 Modbus pin (3.13.1), with the legacy modbus
+integration no longer a dependency. A pre-stop HA shutdown job closes the
+runtime; new OFF dispatch is inhibited when closing. Browser rendering and
+physical validation are not established by these tests.

@@ -25,7 +25,8 @@ class PowerController:
 
     def __init__(self, manager, switch: PowerSwitch, journal: RecoveryJournal,
                  *, off_seconds=5, confirmation_timeout=15, sleep=asyncio.sleep,
-                 presence_lifecycle=None, switch_health=None, clock=None):
+                 presence_lifecycle=None, switch_health=None, clock=None,
+                 allow_new_cut=None):
         if not 1 <= off_seconds <= 60 or confirmation_timeout <= 0:
             raise ValueError("Invalid power timing")
         self.manager = manager
@@ -40,6 +41,7 @@ class PowerController:
         self.lock = asyncio.Lock()
         self.status = "idle"
         self._reservation = None
+        self.allow_new_cut = allow_new_cut
         self.preparation_count = 0
         self.preparation_total = 0.0
         self.preparation_max = 0.0
@@ -63,6 +65,8 @@ class PowerController:
         raise PowerError("Power restoration not confirmed")
 
     def _require_new_cut_allowed(self):
+        if self.allow_new_cut is not None and not self.allow_new_cut():
+            raise PreparationCancelled("Runtime closing; new cut prohibited")
         if self.manager.suspension_reasons & {"startup", "intervention"}:
             raise PowerError("New power cycle inhibited by unresolved intervention")
         # The production journal checks HA lifecycle synchronously. The
