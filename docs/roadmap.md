@@ -1,8 +1,9 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-06. Validated baseline: `ffe0815` on `dev/native-integration`.
+Updated 2026-12-06. Validated baseline: `cd35cff` on `dev/native-integration`.
 CI baseline: 277 unit tests, 23 conventional integration tests, 229 real-storage
-integration tests, 14 TCP system tests; HACS and hassfest passed (543 tests).
+integration tests, 14 TCP system tests and 2 native lifecycle tests; HACS and hassfest passed
+(545 tests, owner confirmation).
 
 ## Fixed scope and delivery rule
 
@@ -17,8 +18,8 @@ until its stated acceptance criteria pass.
 | 1. Recovery engine | Complete within component scope | Existing recovery, approvals, combined damage, durable evidence, fail-closed behavior; CI at `38b6d60`. |
 | 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
 | 3. Native Home Assistant integration | Complete within component scope (CI at `08173c6`) | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
-| 4. Complete system validation | In progress — automatic absence recovery validated; native lifecycle suite implemented, pending CI | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
-| 5. Real hardware and release | Planned | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
+| 4. Complete system validation | Complete (CI at `cd35cff`, owner confirmation) | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
+| 5. Real hardware and release | In progress — migration plan; hardware trials not authorized | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
 
 ## Completed milestone 3 delivery
 
@@ -41,7 +42,7 @@ confirmed burst samples and verified commands: zone AUTO/OFF, target and
 night preset, plus one common system mode selector. They do not poll separately.
 Entity ID migration and frontend/hardware validation remain in the later milestones.
 
-## Current milestone 4 delivery
+## Completed milestone 4 delivery
 
 An independent six-zone FC03/FC06 loopback TCP simulator and a separate CI
 system-test job exercise the production transport, native runtime and real HA
@@ -60,6 +61,18 @@ Unknown communication never authorizes OFF. The final lifecycle CI batch
 aligns pymodbus to HA 2026.11.0 (3.13.1), declares the direct requirement,
 and registers pre-stop runtime drain with no new cut during close. See
 tests/system/README.md. Real browser frontend and hardware remain milestone 5.
+
+## Current milestone 5 delivery
+
+See [migration and hardware acceptance](migration-and-hardware-acceptance.md).
+Begin with a read-only inventory of current consumers and unresolved recovery
+obligations. No parallel active Modbus client. Preserve entity IDs or explicitly
+map callers, including raw sensors and daily clock correction. The current
+native integration does not yet expose all legacy registers or implement clock
+synchronization. Resolve compatibility dependencies before disabling legacy
+paths; do not silently drop them. Automatic recovery remains disabled during
+initial hardware trials. User approval is required before any live cutover,
+write or electrical recovery test. Publication/main approval is separate.
 
 ## Development rules
 
