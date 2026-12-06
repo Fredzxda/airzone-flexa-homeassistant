@@ -26,9 +26,11 @@ zones restored after simulated reset, ON-only startup continuation, unconfirmed
 ON with verified degraded control, and passive electrical requalification.
 The 30-second switch gate and ordinary 15-second health polling remain real-time;
 only the electrical tests shorten TCP pacing and maintenance settle sleeps.
-The fresh recovery test currently invokes the durable coordinator directly.
-Remaining fixed milestone-4 coverage: full HA platform/flow lifecycle and
-fresh maintenance request wiring through the runtime/native interface. This model is not a thermal/physical Flexa
+The fresh recovery test now presses the native maintenance button and checks
+duplicate admission refusal. Two additional tests cover no-switch preparation
+and persistence across reload, and stale/stop-mode refusal. Loopback identity
+is explicitly mocked only for these request tests. Remaining milestone-4
+coverage: full HA platform/flow lifecycle and automatic absence policy. This model is not a thermal/physical Flexa
 emulator and cannot establish actual damper movement or RF timing.
 
 ### Bounded electrical test execution

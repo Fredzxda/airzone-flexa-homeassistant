@@ -26,7 +26,7 @@ async def async_setup_entry(hass, entry):
     await runtime.start()
     entry.runtime_data = runtime
     try:
-        await hass.config_entries.async_forward_entry_setups(entry, ["climate", "select", "sensor", "binary_sensor"])
+        await hass.config_entries.async_forward_entry_setups(entry, ["climate", "select", "sensor", "binary_sensor", "button"])
     except BaseException:
         await runtime.close()
         entry.runtime_data = None
@@ -36,7 +36,7 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     runtime = entry.runtime_data
-    if not await hass.config_entries.async_unload_platforms(entry, ["climate", "select", "sensor", "binary_sensor"]):
+    if not await hass.config_entries.async_unload_platforms(entry, ["climate", "select", "sensor", "binary_sensor", "button"]):
         return False
     await runtime.close()
     entry.runtime_data = None

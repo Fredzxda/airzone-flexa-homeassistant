@@ -500,3 +500,15 @@ The new system job runs Python 3.14, HA 2026.11 and pymodbus 3.12.1 with an inde
 ### Electrical system tests
 
 The loopback simulator now models power OFF and reset-on-boot. The actual HA service registry and EntityPowerSwitch execute the simulated operations; the service callback inspects durable journal evidence at dispatch. Three system tests exercise fresh six-zone recovery, ON-only startup continuation and degraded-to-normal electrical requalification. Real qualification time (30 seconds) and ordinary probe interval (15 seconds) are retained; only recovery TCP pacing and settle delays are accelerated, with the requested delay durations asserted. Fresh maintenance currently invokes the durable coordinator directly; UI/runtime request wiring remains within milestone 4.
+
+### Native maintenance request
+
+A diagnostic/configuration button requests fresh reinitialization only after
+verified recent settings, allowed mode, no open obligations and (if configured)
+a qualified power switch. The request returns after admission, prevents duplicate
+requests, and is drained at unload. Without a switch, it persists a manual
+checkpoint and routes to explicit Repairs confirmation. Failed execution can
+only continue an existing obligation through bounded startup recovery. The
+system suite now presses the button for the six-zone fresh cut, checks manual
+checkpoint reload and refuses stale settings or stop mode. Automatic new-cut
+policy is not implemented by this change; no new cut on communication failure.

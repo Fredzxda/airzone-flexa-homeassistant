@@ -5988,10 +5988,10 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await self.wait_runtime(runtime, samples=True)
                 self.assertEqual(runtime.bridge.status, "normal")
-                entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor"])
+                entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor", "button"])
             finally:
                 self.assertTrue(await async_unload_entry(self.hass, entry))
-            entries.async_unload_platforms.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor"])
+            entries.async_unload_platforms.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor", "button"])
         self.assertIsNone(entry.runtime_data)
         self.assertTrue(bus.closed)
 

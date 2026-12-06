@@ -5,11 +5,14 @@ from tempfile import TemporaryDirectory
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.airzone_flexa.climate import AirzoneZone
+from custom_components.airzone_flexa.button import MaintenanceRequest
+from custom_components.airzone_flexa.repairs import async_create_fix_flow
 from custom_components.airzone_flexa.select import AirzoneSystemMode
 from custom_components.airzone_flexa.diagnostics import async_get_config_entry_diagnostics
 from custom_components.airzone_flexa.journal_inventory import JournalInventory
@@ -262,13 +265,19 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(runtime.guard.good_reads, 2)
         mode, saved = runtime.confirmed.snapshot(max_age=60)
         self.assertEqual((mode, saved), (4, settings))
-        # Call the same durable coordinator that the new-maintenance runtime
-        # adapter will invoke. Hold startup lock during the entire operation.
+        # Loopback cannot be enrolled as a production physical endpoint.
+        # Bypass only that identity predicate in the isolated simulator.
         self.trace("starting durable recovery", runtime)
         try:
-            async with asyncio.timeout(30):
-                async with runtime.startup.lock:
-                    self.assertEqual(await runtime.recovery.run(saved, approved_mode=mode), [])
+            with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+                button = MaintenanceRequest(runtime)
+                await self.until(lambda: button.available and runtime.manager.pending == 0)
+                await button.async_press()
+                self.assertFalse(button.available)
+                with self.assertRaises(HomeAssistantError):
+                    await button.async_press()
+                async with asyncio.timeout(30):
+                    await asyncio.shield(runtime.maintenance_task)
         finally:
             self.trace("durable recovery returned or failed", runtime)
         self.assertEqual(self.electrical_calls, [False, True])
@@ -356,3 +365,50 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.server.connections), 1)
         transport.close()
         await self.until(lambda: not self.server.connections, timeout=5)
+
+    async def test_native_maintenance_no_switch_prepares_before_manual_confirmation(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime = await self.runtime()
+            await self.ready(runtime)
+            button = MaintenanceRequest(runtime)
+            self.assertTrue(button.available)
+            await button.async_press()
+            self.assertFalse(button.available)
+            async with asyncio.timeout(5):
+                await asyncio.shield(runtime.maintenance_task)
+            self.assertEqual(runtime.bridge.status, "await_manual_confirmation")
+            self.assertTrue(runtime.manager.suspended)
+            checkpoint = await runtime.journals.checkpoints.load()
+            self.assertEqual(checkpoint.stage, "prepared")
+            self.assertIsNone(checkpoint.switch_id)
+            self.assertEqual(tuple(z.zone for z in checkpoint.settings), self.config.zones)
+            self.assertEqual(self.server.power_events, [])
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            with self.assertRaises(HomeAssistantError):
+                await button.async_press()
+            # Unload/reload must retain the manual request and never cut.
+            await runtime.close()
+            fresh = await self.runtime(provision=False)
+            await self.until(lambda: fresh.bridge.status is not None)
+            self.assertEqual(fresh.bridge.status, "await_manual_confirmation")
+            self.assertEqual(await fresh.journals.checkpoints.load(), checkpoint)
+            self.assertEqual(self.server.power_events, [])
+            self.assertTrue(fresh.manager.suspended)
+
+    async def test_native_maintenance_rejects_stale_snapshot_and_stopped_mode(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime = await self.runtime()
+            await self.ready(runtime)
+            button = MaintenanceRequest(runtime)
+            value, _ = runtime.confirmed.values[259]
+            runtime.confirmed.values[259] = (value, 0)
+            with self.assertRaises(HomeAssistantError):
+                await button.async_press()
+            self.assertIsNone(await runtime.journals.checkpoints.load())
+            self.assertTrue(runtime.control_available)
+            await AirzoneSystemMode(runtime).async_select_option("off")
+            self.assertFalse(button.available)
+            with self.assertRaises(HomeAssistantError):
+                await button.async_press()
+            self.assertIsNone(await runtime.journals.checkpoints.load())
+            self.assertEqual(self.server.power_events, [])

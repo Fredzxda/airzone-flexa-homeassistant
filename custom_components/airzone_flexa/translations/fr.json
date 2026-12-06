@@ -665,6 +665,11 @@
       "power_qualified": {
         "name": "Autorisation électrique qualifiée"
       }
+    },
+    "button": {
+      "maintenance_request": {
+        "name": "Demander une réinitialisation des registres"
+      }
     }
   },
   "options": {

@@ -80,6 +80,11 @@
       "power_qualified": {
         "name": "Power switch qualified"
       }
+    },
+    "button": {
+      "maintenance_request": {
+        "name": "Request damper reinitialization"
+      }
     }
   },
   "issues": {

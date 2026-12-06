@@ -14,7 +14,8 @@ from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
 from .poller import Poller, Sample
 from .registers import (SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
-                        ZONE_CURRENT, ZONE_MIN, ZONE_MAX, zone_address, presence_mask)
+                        ZONE_CURRENT, ZONE_MIN, ZONE_MAX, MODE_MASK,
+                        zone_address, presence_mask)
 from homeassistant.exceptions import HomeAssistantError
 from .power import PowerController
 from .power_switch import EntityPowerSwitch
@@ -121,6 +122,7 @@ class AirzoneRuntime:
         self.close_lock = asyncio.Lock()
         self.listeners = set()
         self.last_publication = None
+        self.maintenance_task = None
         self.notifications = TransitionNotifications(hass)
 
     @property
@@ -154,7 +156,7 @@ class AirzoneRuntime:
     def publish_state(self):
         # Deduplicate scheduler ticks and include freshness/suspension changes.
         self.notifications.observe(self)
-        signature = (self.control_available, tuple(sorted(
+        signature = (self.control_available, self.maintenance_available, tuple(sorted(
             (address, self.sample(address)) for address in self.poller.samples)),
             self.bridge.status if self.bridge else self.automatic.status,
             self.automatic.retries, self.poller.health.state,
@@ -185,6 +187,80 @@ class AirzoneRuntime:
         self.poller.samples[address] = Sample(result.value, asyncio.get_running_loop().time())
         self.publish_state()
         return result.value
+
+    @property
+    def maintenance_available(self):
+        if (not self.control_available or not binding_valid(self.config)
+                or self.bridge.status != "normal"
+                or self.maintenance_task is not None and not self.maintenance_task.done()
+                or self.manager.maintenance_owner is not None):
+            return False
+        mode = self.sample(SYSTEM_MODE)
+        if mode is None or mode & MODE_MASK not in (1, 3, 4):
+            return False
+        if not all(self.zone_available(z) for z in self.config.zones):
+            return False
+        return self.guard is None or self.guard.can_restart(self.power.clock())
+
+    async def async_request_maintenance(self):
+        """Explicit request only. Return after admission, not after restoration."""
+        if not self.maintenance_available or self.startup.lock.locked():
+            raise HomeAssistantError("Airzone maintenance not currently authorized")
+        async with self.startup.lock:
+            if not await self._obligations_clear():
+                raise HomeAssistantError("Unresolved Airzone recovery obligation")
+            if not self.maintenance_available or self.manager.pending:
+                raise HomeAssistantError("Airzone state changed or command still active")
+            try:
+                mode, settings = self.confirmed.snapshot(max_age=2 * self.poller.fast_interval)
+                if mode != self.sample(SYSTEM_MODE) & MODE_MASK:
+                    raise ValueError("Operating mode changed")
+            except (ValueError, KeyError) as err:
+                raise HomeAssistantError("Fresh confirmed settings required") from err
+            # Close admission before yielding. The durable coordinator owns
+            # the exclusive maintenance boundary and writes the checkpoint
+            # before any electrical action. Never accept a second request.
+            self.bridge.publish("recovering")
+            self.maintenance_task = asyncio.create_task(
+                self._perform_maintenance(mode, settings))
+        self.publish_state()
+
+    async def _perform_maintenance(self, mode, settings):
+        try:
+            async with self.startup.lock:
+                if self.closed:
+                    return
+                if not await self._obligations_clear():
+                    raise HomeAssistantError("Recovery evidence changed before maintenance")
+                if self.power is None:
+                    await self.recovery.prepare_manual(settings, approved_mode=mode)
+                    await self.presence.before_power()
+                    self.manager.suspend(reason="startup")
+                    self.bridge.publish("await_manual_confirmation", rotate=True)
+                    return
+                failures = await self.recovery.run(settings, approved_mode=mode)
+                if failures:
+                    raise HomeAssistantError("Airzone restoration incomplete")
+                marker = await self.journals.power.raw_marker()
+                self.bridge.publish("degraded" if marker and marker.get("incoherent")
+                                    else "normal")
+        except Exception:
+            # Only resume existing durable obligations; never repeat a new
+            # OFF. A known clean pre-dispatch cancellation can return to
+            # normal immediately, with fresh samples required by the epoch.
+            _LOGGER.warning("Airzone maintenance did not complete", exc_info=True)
+            async with self.startup.lock:
+                if await self._obligations_clear():
+                    marker = await self.journals.power.raw_marker()
+                    self.bridge.publish("degraded" if marker and marker.get("incoherent")
+                                        else "normal")
+                else:
+                    self.manager.suspend(reason="startup")
+                    if not self.closed:
+                        self.automatic.start()
+        finally:
+            if not self.closed:
+                self.publish_state()
 
     async def verify_controller(self, owner):
         # No serial number is available in the supported legacy map.
@@ -239,11 +315,20 @@ class AirzoneRuntime:
 
     async def _run(self):
         try:
-            result = await asyncio.shield(self.automatic.task)
+            observed = self.automatic.task
+            result = await asyncio.shield(observed)
             if self.closed:
                 return
             self.bridge.publish(await self.bridge._route(result))
             while not self.closed:
+                # A failed fresh maintenance may start bounded continuation.
+                # This is the existing startup engine, not another new cut.
+                if observed is not self.automatic.task:
+                    observed = self.automatic.task
+                    result = await asyncio.shield(observed)
+                    if self.closed:
+                        return
+                    self.bridge.publish(await self.bridge._route(result))
                 if self.bridge.status in TERMINAL and "startup" not in self.manager.suspension_reasons:
                     await self.step()
                 self.publish_state()
@@ -298,6 +383,9 @@ class AirzoneRuntime:
                         await self.task
                     except asyncio.CancelledError:
                         pass
+                # Never cancel a dispatched electrical operation on unload.
+                if self.maintenance_task is not None:
+                    await asyncio.shield(self.maintenance_task)
                 if self.bridge is not None:
                     await self.bridge.close()
                 await self.automatic.close()

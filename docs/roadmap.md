@@ -1,8 +1,8 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-06. Validated baseline: `2fbfac5` on `dev/native-integration`.
+Updated 2026-12-06. Validated baseline: `85d28ce` on `dev/native-integration`.
 CI baseline: 272 unit tests, 23 conventional integration tests, 229 real-storage
-integration tests, 6 TCP system tests; HACS and hassfest passed (530 tests).
+integration tests, 10 TCP system tests; HACS and hassfest passed (534 tests).
 
 ## Fixed scope and delivery rule
 
@@ -17,7 +17,7 @@ until its stated acceptance criteria pass.
 | 1. Recovery engine | Complete within component scope | Existing recovery, approvals, combined damage, durable evidence, fail-closed behavior; CI at `38b6d60`. |
 | 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
 | 3. Native Home Assistant integration | Complete within component scope (CI at `08173c6`) | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
-| 4. Complete system validation | In progress — TCP runtime baseline validated; electrical system tests implemented, pending CI | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
+| 4. Complete system validation | In progress — electrical TCP tests validated; native maintenance request implemented, pending CI | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
 | 5. Real hardware and release | Planned | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
 
 ## Completed milestone 3 delivery
@@ -49,10 +49,12 @@ storage. First batch covers addresses, burst-only polling, 200 ms pacing,
 concurrent commands, Tacto loss/return, transport failure, refused bursts,
 readback mismatch and restart. Electrical system tests now exercise actual HA
 switch services, six-zone restoration after fresh cut, ON-only interrupted
-startup, degraded control and passive real-time requalification. Remaining
-system acceptance includes native maintenance request wiring and full HA
-platform/flow lifecycle. The fresh cut test invokes the durable coordinator
-directly; it does not yet test the request interface. See tests/system/README.md.
+startup, degraded control and passive real-time requalification. Native maintenance requests now use the same durable coordinator through
+an explicit HA button, with complete fresh snapshot, mode and electrical gate,
+serialized admission and no-switch manual preparation. Failed requests can
+only resume existing durable obligations. Remaining system acceptance includes
+full HA platform/flow lifecycle and the automatic absence policy (no new cut
+from communication failure alone). See tests/system/README.md.
 
 ## Development rules
 
