@@ -17,7 +17,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class AirzoneZone(AirzoneEntity, ClimateEntity):
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = .5
     _attr_precision = .5
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.AUTO]
@@ -25,7 +25,6 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
     _attr_supported_features = (ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.PRESET_MODE | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF)
-    _enable_turn_on_off_backwards_compatibility = False
 
     def __init__(self, runtime, zone):
         super().__init__(runtime, f"zone_{zone}")
@@ -60,11 +59,11 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
         return PRESET_SLEEP if word & NIGHT_MASK else PRESET_NONE
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self._temperature(ZONE_CURRENT)
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         return self._temperature(ZONE_TARGET)
 
     @property
