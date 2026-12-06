@@ -28,6 +28,44 @@ client while the existing hub is running.
   script, clock sync or other automation can still send raw Modbus writes.
   Document how to disable only the relevant Airzone hub if others are in use.
 
+### Read-only inventory refresh (2026-12-06)
+
+A partial live inventory was obtained from existing Home Assistant state and
+configuration APIs, without opening a new Modbus connection or modifying HA.
+Core 2026.12.0 reported no Repairs issues; that does not prove that legacy
+restoration obligations are clear. Four zones were present (bitmap 15), and
+the legacy mode was heating (raw word 4). Existing diagnostic burst entities
+returned 11 words from two zones; this is preliminary legacy evidence only,
+not qualification of the native scheduler or of system-wide blocks.
+
+Confirmed consumers: four climate entity IDs, four NSPanel configuration
+automations (including shared climate/calibration references), a departure
+automation using per-zone enabled flags and the legacy activation script,
+a loss-alert automation calling the legacy reset script, the daily raw Modbus
+clock writer, and Mushroom dashboard cards using the presence bitmap and
+the legacy global mode selector. The dashboard compares the **French state
+strings** (Arrêt/Froid/Ventilation/Chauffage), not display labels. Native
+select options are off/cool/fan/heat; renaming alone cannot preserve those
+comparisons. Explicitly map template conditions and service option arguments
+or preserve the legacy selector as a compatibility wrapper without raw
+Modbus writes. Preserve the climate entity IDs, auto/off and sleep/none
+semantics, and numeric bitmap. Preserve enabled flags and script contracts
+until all callers are migrated. Zone master and experimental offsets 11–13
+are not exposed by the native zone samples; audit whether they are required
+before adding any reads. Google Assistant exposure, YAML-only configuration,
+external callers, restorable backup, switch identity and legacy restoration
+state still require confirmation. Keep the exact private mapping in the
+owner's local inventory, not in public documentation.
+
+Native scheduled system traffic consists of FC03 blocks 0–8 (9 words),
+10–20 (11 words), 21–24 (4 words), plus the existing independent presence
+probe at 9. Normal configured-zone reads are 11-word bursts. Initial passive
+hardware acceptance must compare actual requests and results on the gateway,
+with the legacy client completely stopped first. Schedule the passive-only
+window outside the 04:15–04:25 local clock correction window (or explicitly
+inhibit the native clock writer before an extended read-only trial); a clock
+write is still a write and requires owner approval.
+
 ## B. Compatibility matrix before cutover
 
 | Legacy function | Native replacement or required action |
@@ -85,8 +123,11 @@ unresolved obligation, new systematic errors or incorrect mapping.
 
 Native reconfigure now supports adding, replacing or removing the switch when
 all existing obligations are clear (pending CI). The untouched old marker
-requires explicit Repairs identity confirmation after reload; automatic cuts
-remain disabled until explicitly enabled. Endpoint and zones remain immutable.
+requires explicit Repairs identity confirmation after reload. When no other
+obligations remain, this yields switch_repaired; confirm the separate startup
+retry in Repairs to resume ordinary polling in degraded mode. Electrical
+requalification is passive and automatic cuts remain disabled until explicitly
+enabled. Endpoint and zones remain immutable.
 Never change switch identity by directly editing storage.
 
 ## E. Rollback and release
@@ -113,6 +154,6 @@ Never change switch identity by directly editing storage.
 
 ## Sign-off
 
-Preflight: not run. Compatibility audit: pending. Hardware writes: not
+Preflight: partial read-only inventory refreshed; backup and remaining consumer/obligation checks pending. Compatibility audit: in progress. Hardware writes: not
 authorized. Electrical tests: not authorized. Production cutover and
 publication: not authorized. No live changes were made to create this plan.
