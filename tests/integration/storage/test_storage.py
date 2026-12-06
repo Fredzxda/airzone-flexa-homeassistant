@@ -6313,7 +6313,8 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         notifications = TransitionNotifications(self.hass, "notify.mobile_app_test")
         self.addAsyncCleanup(notifications.close)
         send = AsyncMock(side_effect=[OSError("unavailable"), None, None])
-        with patch.object(self.hass.services, "async_call", send):
+        # ServiceRegistry uses slots; patch the class method, not the instance.
+        with patch.object(type(self.hass.services), "async_call", send):
             notifications.start()
             notifications.observe(runtime)
             runtime.presence.tracker.observe(0)
