@@ -22,6 +22,7 @@ from .power_journal_repair import PowerJournalRepair
 from .power_repair_flow import PowerRepairFlow
 from .switch_change_repair import SwitchChangeRepair
 from .switch_change_flow import SwitchChangeFlow
+from .global_repair_flow import GlobalRepairAdapter, GlobalRecoveryFlow
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "airzone_flexa"
@@ -31,11 +32,12 @@ RETRY = {"retry_exhausted", "temporary_failure", "power_recovery_required",
 STORAGE = {"inventory_damage", "incident_journal_damage"}
 SETTINGS = {"conflicting_settings", "settings_damage"}
 POWER = {"power_journal_damage", "switch_intervention"}
-ACTIONS = RETRY | STORAGE | SETTINGS | POWER | {"incident_history_review"}
+GLOBAL = {"global_recovery"}
+ACTIONS = RETRY | STORAGE | SETTINGS | POWER | GLOBAL | {"incident_history_review"}
 KNOWN = ACTIONS | {"switch_intervention", "incident", "conflicting_settings",
     "legacy_recovery", "interrupted_preparation", "await_manual_confirmation",
     "intervention_required", "settings_damage", "power_journal_damage",
-    "waiting_retry", "recovering"}
+    "waiting_retry", "recovering", "global_blocked"}
 TERMINAL = {"normal", "degraded"}
 
 
@@ -85,12 +87,14 @@ class RepairsBridge:
         self.status = status
         fixable = (status in ACTIONS
                    and (status not in SETTINGS or self.verify_settings_power is not None)
-                   and (status not in POWER or self.verify_power_controller is not None))
+                   and (status not in POWER | GLOBAL or self.verify_power_controller is not None))
         translation = status
         if not fixable and status in SETTINGS:
             translation = "settings_review_unavailable"
         elif not fixable and status in POWER:
             translation = "power_review_unavailable"
+        elif not fixable and status in GLOBAL:
+            translation = "global_blocked"
         ir.async_create_issue(self.hass, DOMAIN, self.issue_id,
             is_fixable=fixable, is_persistent=False,
             severity=ir.IssueSeverity.ERROR,
@@ -108,7 +112,7 @@ class RepairsBridge:
                 or issue_id != self.issue_id or status != self.status
                 or status not in ACTIONS
                 or (status in SETTINGS and self.verify_settings_power is None)
-                or (status in POWER and self.verify_power_controller is None)
+                or (status in POWER | GLOBAL and self.verify_power_controller is None)
                 or "startup" not in self.startup.manager.suspension_reasons):
             raise RepairError("Stale or unavailable repair")
         if self.automatic is not None and self.automatic.task is not None and not self.automatic.task.done():
@@ -136,7 +140,38 @@ class RepairsBridge:
         return SwitchChangeRepair(self.startup, self.startup.checkpoints.identity["zones"],
                                   self.verify_power_controller)
 
+    def _global_engine(self):
+        return GlobalRepairAdapter(self.startup, self.verify_power_controller)
+
+    async def global_actions(self, issue_id, status):
+        async with self.lock:
+            self.require_current(issue_id, status)
+            if status not in GLOBAL:
+                raise RepairError("Global issue required")
+            return await self._global_engine().actions()
+
+    async def global_preview(self, issue_id, status, action):
+        async with self.lock:
+            self.require_current(issue_id, status)
+            if status not in GLOBAL:
+                raise RepairError("Global issue required")
+            return await self._global_engine().preview(action)
+
+    async def global_apply(self, issue_id, status, preview, *, confirmed, source=None, settings=None):
+        async with self.lock:
+            self.require_current(issue_id, status)
+            if status not in GLOBAL:
+                raise RepairError("Global issue required")
+            result = await self._global_engine().apply(preview, confirmed=confirmed,
+                                                        source=source, settings=settings)
+            self.publish(await self._route(result), rotate=True)
+            return self.issue_id != issue_id
+
     async def _route(self, result):
+        if (result in ("global_recovery", "intervention_required")
+                and self.verify_power_controller is not None
+                and getattr(self.startup, "inventory", None) is not None):
+            return await self._global_engine().route(result)
         if result == "incident":
             active = (await self.startup.incidents.snapshot())["active"]
             if (active is not None and active["reason"] == "switch_changed"
@@ -295,6 +330,8 @@ async def async_create_fix_flow(hass, issue_id, data):
         bridge.require_current(issue_id, status)
     except RepairError:
         return UnavailableRepairFlow()
+    if status in GLOBAL:
+        return GlobalRecoveryFlow(bridge, issue_id, status)
     if status in SETTINGS:
         return SettingsRepairFlow(bridge, issue_id, status)
     if status == "switch_intervention":

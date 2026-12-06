@@ -429,6 +429,70 @@
           "unavailable": "Repair failed or is no longer available. Check the current issue before trying again."
         }
       }
+    },
+    "global_recovery": {
+      "title": "Global recovery",
+      "fix_flow": {
+        "step": {
+          "action": {
+            "title": "Select recovery step",
+            "description": "The first option is the normal next step. Archive evidence, confirm power, reconstruct journals, approve settings, restore, retire resolved obligations and release control. Other actions review additional damage or changed approvals. retry_on resumes only a known pending ON. No new power cut.",
+            "data": {
+              "action": "Recovery action"
+            }
+          },
+          "source": {
+            "title": "Choose settings",
+            "description": "Compatible saved approval has priority. Replacing an incompatible approval requires confirmation. Target °C | enabled (1/0) | night (1/0).\n{summary}",
+            "data": {
+              "source": "Settings source"
+            }
+          },
+          "custom": {
+            "title": "Custom settings",
+            "description": "Complete all configured zones.\n{summary}",
+            "data": {
+              "zone_1_target": "Zone 1: target (°C)",
+              "zone_1_enabled": "Zone 1: enabled",
+              "zone_1_night": "Zone 1: night mode",
+              "zone_2_target": "Zone 2: target (°C)",
+              "zone_2_enabled": "Zone 2: enabled",
+              "zone_2_night": "Zone 2: night mode",
+              "zone_3_target": "Zone 3: target (°C)",
+              "zone_3_enabled": "Zone 3: enabled",
+              "zone_3_night": "Zone 3: night mode",
+              "zone_4_target": "Zone 4: target (°C)",
+              "zone_4_enabled": "Zone 4: enabled",
+              "zone_4_night": "Zone 4: night mode",
+              "zone_5_target": "Zone 5: target (°C)",
+              "zone_5_enabled": "Zone 5: enabled",
+              "zone_5_night": "Zone 5: night mode",
+              "zone_6_target": "Zone 6: target (°C)",
+              "zone_6_enabled": "Zone 6: enabled",
+              "zone_6_night": "Zone 6: night mode"
+            }
+          },
+          "confirm": {
+            "title": "Confirm recovery",
+            "description": "Action: {action}. Review evidence and settings. This may write journals or restore approved registers, but cannot start a new power cut.\n{summary}",
+            "data": {
+              "confirmed": "I explicitly confirm this action and the displayed settings"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Explicit confirmation required.",
+          "invalid_source": "Invalid action or settings selection.",
+          "still_blocked": "Preview unavailable. Verify power, mode, zones and journal access."
+        },
+        "abort": {
+          "unavailable": "Recovery remains blocked or preview changed. Reopen the current issue. Verify physical identity and restore storage access or a known valid backup. Do not delete journals."
+        }
+      }
+    },
+    "global_blocked": {
+      "title": "Global recovery blocked",
+      "description": "Verify physical identity and journal access. Restore a known valid backup or request maintenance. Do not delete journals."
     }
   },
   "entity": {

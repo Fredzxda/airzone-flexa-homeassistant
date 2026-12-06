@@ -6175,3 +6175,98 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(modes), 1)
         self.assertTrue(all(not entity.should_poll for entity in [*climates, *modes]))
         self.assertTrue(all(not entity.available for entity in [*climates, *modes]))
+
+    async def test_native_global_recovery_guided_end_to_end(self):
+        startup, bus, switch = self.strict_startup()
+        switch.entity_id = self.switch_id
+        startup.manager.suspend(reason="startup")
+        bridge = self.native_power_bridge(startup)
+        self.addAsyncCleanup(bridge.close)
+        bridge.publish(await bridge._route("intervention_required"))
+        self.assertEqual(bridge.status, "global_recovery")
+        registry = ir.async_get(bridge.hass)
+        for action in ("archive", "power", "reconstruct", "approve", "restore", "retire", "release"):
+            with self.subTest(action=action):
+                old_id = bridge.issue_id
+                self.assertTrue(registry.async_get_issue("airzone_flexa", old_id).is_fixable)
+                flow = await self.make_native_flow(bridge)
+                form = await flow.async_step_init()
+                self.assertEqual(form["step_id"], "action")
+                form = await flow.async_step_action({"action": action})
+                if action == "approve":
+                    self.assertEqual(form["step_id"], "source")
+                    form = await flow.async_step_source({"source": "custom"})
+                    self.assertEqual(form["step_id"], "custom")
+                    form = await flow.async_step_custom({"zone_1_target": 22.0,
+                        "zone_1_enabled": True, "zone_1_night": False})
+                self.assertEqual(form["step_id"], "confirm")
+                self.assertEqual((await flow.async_step_confirm({"confirmed": False}))["errors"],
+                                 {"confirmed": "confirmation_required"})
+                result = await flow.async_step_confirm({"confirmed": True})
+                self.assertEqual(result["type"], "create_entry")
+                self.assertNotEqual(bridge.issue_id, old_id)
+                self.assertIsNone(registry.async_get_issue("airzone_flexa", old_id))
+                if action != "release":
+                    self.assertTrue(startup.manager.suspended)
+                    self.assertEqual(bridge.status, "global_recovery")
+        self.assertEqual(bridge.status, "degraded")
+        self.assertIsNone(bridge.issue_id)
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(bus.words[259], 220)
+        self.assertEqual(switch.calls, [])
+
+    async def test_native_global_recovery_stale_issue_and_compatible_approval(self):
+        startup, bus, switch, original, review = await self.global_settings_fixture(saved_approval=True)
+        bridge = self.native_power_bridge(startup)
+        self.addAsyncCleanup(bridge.close)
+        bridge.publish("global_recovery")
+        old_id = bridge.issue_id
+        first = await self.make_native_flow(bridge)
+        second = await self.make_native_flow(bridge)
+        for flow in (first, second):
+            await flow.async_step_init()
+            form = await flow.async_step_action({"action": "approve"})
+            self.assertEqual(form["step_id"], "source")
+            self.assertEqual((await flow.async_step_source({"source": "live"}))["errors"],
+                             {"source": "invalid_source"})
+            form = await flow.async_step_source({"source": "saved_approval"})
+            self.assertEqual(form["step_id"], "confirm")
+        self.assertEqual((await first.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertNotEqual(bridge.issue_id, old_id)
+        self.assertEqual((await second.async_step_confirm({"confirmed": True}))["type"], "abort")
+        record = await review.record.load()
+        self.assertEqual(record["settings_approval"]["source"], "saved_approval")
+        self.assertEqual(bus.words[259], 230)
+        self.assertEqual(switch.calls, [])
+
+    async def test_native_global_recovery_pending_on_precedes_archive_review(self):
+        startup, bus, switch, original, repair = await self.global_power_fixture(pending=True)
+        bridge = self.native_power_bridge(startup)
+        self.addAsyncCleanup(bridge.close)
+        bridge.publish("global_recovery")
+        flow = await self.make_native_flow(bridge)
+        await flow.async_step_init()
+        self.assertEqual(flow.actions, ("retry_on",))
+        self.assertEqual((await flow.async_step_action({"action": "power"}))["errors"],
+                         {"action": "invalid_source"})
+        form = await flow.async_step_action({"action": "retry_on"})
+        self.assertEqual(form["step_id"], "confirm")
+        self.assertEqual((await flow.async_step_confirm({"confirmed": True}))["type"], "create_entry")
+        self.assertEqual(switch.calls, [True])
+        self.assertFalse(await startup.journal.pending())
+        self.assertEqual(bridge.status, "global_recovery")
+        self.assertEqual(await repair.record.load(), original)
+
+    async def test_native_global_recovery_lost_record_remains_blocked(self):
+        startup, bus, switch, original, reconstruction = await self.global_reconstruction_fixture()
+        await reconstruction.reconstruct(await reconstruction.preview(), confirmed=True)
+        await asyncio.to_thread(reconstruction.record.store.path.unlink)
+        bridge = self.native_power_bridge(startup)
+        self.addAsyncCleanup(bridge.close)
+        bridge.publish(await bridge._route("intervention_required"))
+        self.assertEqual(bridge.status, "global_blocked")
+        self.assertFalse(ir.async_get(bridge.hass).async_get_issue(
+            "airzone_flexa", bridge.issue_id).is_fixable)
+        self.assertIsNone(await reconstruction.record.load())
+        self.assertTrue(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])

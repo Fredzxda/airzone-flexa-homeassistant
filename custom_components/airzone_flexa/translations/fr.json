@@ -429,6 +429,70 @@
           "unavailable": "La réparation a échoué ou n'est plus disponible. Vérifiez l'alerte actuelle avant de réessayer."
         }
       }
+    },
+    "global_recovery": {
+      "title": "Récupération globale",
+      "fix_flow": {
+        "step": {
+          "action": {
+            "title": "Choisir l’étape de récupération",
+            "description": "La première option correspond à la suite normale. archive = conserver les preuves ; power = confirmer l’alimentation ; reconstruct = reconstruire ; approve = choisir les réglages ; restore = restaurer ; retire = clôturer ; release = reprendre le pilotage. Les autres actions traitent les révisions et dommages supplémentaires. retry_on reprend uniquement une obligation ON existante. Aucune nouvelle coupure.",
+            "data": {
+              "action": "Action de récupération"
+            }
+          },
+          "source": {
+            "title": "Choisir les réglages",
+            "description": "Un accord compatible reste prioritaire. Un accord incompatible ne peut être remplacé qu’après confirmation. Consigne °C | activation (1/0) | nuit (1/0).\n{summary}",
+            "data": {
+              "source": "Source des réglages"
+            }
+          },
+          "custom": {
+            "title": "Réglages personnalisés",
+            "description": "Renseignez toutes les zones.\n{summary}",
+            "data": {
+              "zone_1_target": "Zone 1 : consigne (°C)",
+              "zone_1_enabled": "Zone 1 : activée",
+              "zone_1_night": "Zone 1 : mode nuit",
+              "zone_2_target": "Zone 2 : consigne (°C)",
+              "zone_2_enabled": "Zone 2 : activée",
+              "zone_2_night": "Zone 2 : mode nuit",
+              "zone_3_target": "Zone 3 : consigne (°C)",
+              "zone_3_enabled": "Zone 3 : activée",
+              "zone_3_night": "Zone 3 : mode nuit",
+              "zone_4_target": "Zone 4 : consigne (°C)",
+              "zone_4_enabled": "Zone 4 : activée",
+              "zone_4_night": "Zone 4 : mode nuit",
+              "zone_5_target": "Zone 5 : consigne (°C)",
+              "zone_5_enabled": "Zone 5 : activée",
+              "zone_5_night": "Zone 5 : mode nuit",
+              "zone_6_target": "Zone 6 : consigne (°C)",
+              "zone_6_enabled": "Zone 6 : activée",
+              "zone_6_night": "Zone 6 : mode nuit"
+            }
+          },
+          "confirm": {
+            "title": "Confirmer la récupération",
+            "description": "Action : {action}. Vérifiez les preuves et réglages. Cette action peut écrire les journaux ou restaurer les registres approuvés, mais ne déclenche aucune nouvelle coupure.\n{summary}",
+            "data": {
+              "confirmed": "Je confirme explicitement cette action et les réglages affichés"
+            }
+          }
+        },
+        "error": {
+          "confirmation_required": "Confirmation explicite requise.",
+          "invalid_source": "Action ou réglages non valides.",
+          "still_blocked": "Aperçu indisponible. Vérifiez alimentation, mode, zones et accès aux journaux."
+        },
+        "abort": {
+          "unavailable": "La récupération reste bloquée ou l’aperçu a changé. Rouvrez l’avertissement actuel. Vérifiez l’identité physique et rétablissez l’accès au stockage ou une sauvegarde connue valide. Ne supprimez pas les journaux."
+        }
+      }
+    },
+    "global_blocked": {
+      "title": "Récupération globale bloquée",
+      "description": "Vérifiez l’identité physique et l’accès aux journaux. Rétablissez une sauvegarde connue valide ou demandez une intervention. Ne supprimez pas les journaux."
     }
   },
   "entity": {
