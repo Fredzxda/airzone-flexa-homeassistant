@@ -506,6 +506,63 @@
           "heat": "Chauffage"
         }
       }
+    },
+    "sensor": {
+      "status": {
+        "name": "État de récupération"
+      },
+      "health": {
+        "name": "État de communication"
+      },
+      "presence_bitmap": {
+        "name": "Masque de présence"
+      },
+      "operations": {
+        "name": "Opérations Modbus"
+      },
+      "errors": {
+        "name": "Erreurs Modbus"
+      },
+      "success_rate": {
+        "name": "Taux de réussite Modbus"
+      },
+      "mean_latency": {
+        "name": "Latence moyenne des opérations"
+      },
+      "max_latency": {
+        "name": "Latence maximale des opérations"
+      },
+      "retry_count": {
+        "name": "Tentatives de reprise"
+      },
+      "switch_status": {
+        "name": "État de l’interrupteur d’alimentation"
+      },
+      "tacto_losses": {
+        "name": "Zone {zone} – pertes du Tacto"
+      }
+    },
+    "binary_sensor": {
+      "tacto_presence": {
+        "name": "Zone {zone} – présence du Tacto"
+      },
+      "power_qualified": {
+        "name": "Autorisation électrique qualifiée"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Notifications Airzone",
+        "description": "Facultatif : indiquez un service notify.mobile_app_… de Home Assistant. Laissez vide pour désactiver les notifications. La modification recharge l’intégration sans modifier son identité ni ses journaux.",
+        "data": {
+          "notification_service": "Service de notification mobile"
+        }
+      }
+    },
+    "error": {
+      "invalid_notification_service": "Indiquez un service notify.mobile_app_ valide ou laissez vide."
     }
   }
 }

@@ -1,0 +1,121 @@
+"""Read-only views and optional best-effort transition notifications."""
+import asyncio
+import logging
+import re
+from dataclasses import asdict
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def valid_notification_service(value):
+    return value == "" or (isinstance(value, str) and
+        re.fullmatch(r"notify\.mobile_app_[a-z0-9_]+", value) is not None)
+
+
+def supervision(runtime):
+    """JSON-compatible, redacted diagnostic data. No I/O or raw journals."""
+    guard = runtime.guard
+    tracker = runtime.presence.tracker
+    return {
+        "status": runtime.bridge.status if runtime.bridge and runtime.bridge.status
+                  else runtime.automatic.status,
+        "control_available": runtime.control_available,
+        "health": runtime.poller.health.state,
+        "health_tripped": runtime.poller.health.tripped,
+        "suspensions": sorted(runtime.manager.suspension_reasons),
+        "retry_count": runtime.automatic.retries,
+        "switch": None if guard is None else {
+            "state": guard.state, "degraded": guard.degraded,
+            "incoherent": guard.persisted_incoherence,
+            "qualified": guard.can_restart(runtime.power.clock()),
+        },
+        "zones": {str(zone): {
+            **asdict(record), "available": runtime.zone_available(zone),
+            "events": [asdict(event) for event in tracker.events[zone]],
+        } for zone, record in tracker.records.items()},
+        "statistics": {
+            "session": runtime.manager.statistics.snapshot(),
+            "cumulative": runtime.manager.statistics.cumulative_snapshot(),
+        },
+        "notifications_configured": bool(runtime.notifications.service),
+    }
+
+
+class TransitionNotifications:
+    """One bounded delivery worker. Failures never affect control or recovery."""
+    def __init__(self, hass, service=""):
+        self.hass = hass
+        self.service = service if valid_notification_service(service) else ""
+        self.queue = asyncio.Queue(maxsize=32)
+        self.task = None
+        self.last_status = None
+        self.last_tripped = None
+        self.last_zones = {}
+
+    def start(self):
+        if self.service and self.task is None:
+            self.task = asyncio.create_task(self._run())
+
+    def _emit(self, message):
+        if self.task is None:
+            return
+        try:
+            self.queue.put_nowait(message)
+        except asyncio.QueueFull:
+            _LOGGER.warning("Airzone notification queue full; dropping notification")
+
+    def observe(self, runtime):
+        status = runtime.bridge.status if runtime.bridge else None
+        if status is not None and status != self.last_status:
+            if status not in ("normal", "degraded"):
+                self._emit("Recovery requires attention (" + status + "). Open Home Assistant Repairs.")
+            elif self.last_status is not None and self.last_status not in ("normal", "degraded"):
+                self._emit("Recovery completed. Control resumed (" + status + ").")
+            self.last_status = status
+        tripped = runtime.poller.health.tripped
+        if tripped != self.last_tripped:
+            if tripped:
+                self._emit("Communication or all configured zones lost; control suspended.")
+            elif self.last_tripped:
+                self._emit("Communication health recovered.")
+            self.last_tripped = tripped
+        for zone, record in runtime.presence.tracker.records.items():
+            previous = self.last_zones.get(zone)
+            if previous is not None:
+                if record.loss_count > previous.loss_count:
+                    self._emit(f"Zone {zone}: Tacto loss confirmed.")
+                if (previous.open_loss_at is not None and record.open_loss_at is None
+                        and record.last_confirmed is True):
+                    self._emit(f"Zone {zone}: Tacto returned.")
+            self.last_zones[zone] = record
+        if runtime.guard is not None:
+            for event in runtime.guard.drain_events():
+                if event == "switch_degraded":
+                    self._emit("Power switch unavailable or OFF. Automatic power cuts inhibited.")
+                elif event == "switch_recovered":
+                    self._emit("Power switch qualification recovered.")
+
+    async def _run(self):
+        domain, service = self.service.split(".", 1)
+        while True:
+            message = await self.queue.get()
+            try:
+                async with asyncio.timeout(10):
+                    await self.hass.services.async_call(domain, service,
+                        {"title": "Airzone Flexa", "message": message}, blocking=True)
+            except Exception:
+                _LOGGER.warning("Airzone mobile notification could not be delivered")
+            finally:
+                self.queue.task_done()
+
+    async def close(self):
+        if self.task is not None:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+            self.task = None
+        while not self.queue.empty():
+            self.queue.get_nowait()
+            self.queue.task_done()

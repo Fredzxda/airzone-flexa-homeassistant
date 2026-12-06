@@ -26,6 +26,7 @@ from .repairs import RepairsBridge, TERMINAL
 from .statistics_store import StatisticsStore
 from .switch_health import SwitchHealth
 from .switch_reconciliation import SwitchReconciliation
+from .supervision import TransitionNotifications
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ class AirzoneRuntime:
         self.close_lock = asyncio.Lock()
         self.listeners = set()
         self.last_publication = None
+        self.notifications = TransitionNotifications(hass)
 
     @property
     def control_available(self):
@@ -151,8 +153,15 @@ class AirzoneRuntime:
 
     def publish_state(self):
         # Deduplicate scheduler ticks and include freshness/suspension changes.
+        self.notifications.observe(self)
         signature = (self.control_available, tuple(sorted(
-            (address, self.sample(address)) for address in self.poller.samples)))
+            (address, self.sample(address)) for address in self.poller.samples)),
+            self.bridge.status if self.bridge else self.automatic.status,
+            self.automatic.retries, self.poller.health.state,
+            self.manager.statistics.revision,
+            tuple((z, r.state, r.loss_count) for z, r in self.presence.tracker.records.items()),
+            None if self.guard is None else (self.guard.state,
+                self.guard.can_restart(self.power.clock())))
         if signature != self.last_publication:
             self.last_publication = signature
             for callback in tuple(self.listeners):
@@ -221,6 +230,7 @@ class AirzoneRuntime:
                 automatic=self.automatic,
                 verify_power_controller=self.verify_controller if bound else None,
                 verify_settings_power=self.verify_settings_power if bound else None)
+            self.notifications.start()
             self.automatic.start()
             self.task = asyncio.create_task(self._run())
         except BaseException:
@@ -295,6 +305,7 @@ class AirzoneRuntime:
                 await self.manager.drain()
             finally:
                 try:
+                    await self.notifications.close()
                     await self.presence.close()
                     await self.confirmed_store.flush()
                     await self.statistics.close()

@@ -1,8 +1,8 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-06. Validated baseline: `bd26f2f` on `dev/native-integration`.
-CI baseline: 272 unit tests, 23 conventional integration tests, 217 real-storage
-integration tests; HACS and hassfest passed (512 tests).
+Updated 2026-12-06. Validated baseline: `95103d7` on `dev/native-integration`.
+CI baseline: 272 unit tests, 23 conventional integration tests, 221 real-storage
+integration tests; HACS and hassfest passed (516 tests).
 
 ## Fixed scope and delivery rule
 
@@ -16,7 +16,7 @@ until its stated acceptance criteria pass.
 | --- | --- | --- |
 | 1. Recovery engine | Complete within component scope | Existing recovery, approvals, combined damage, durable evidence, fail-closed behavior; CI at `38b6d60`. |
 | 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
-| 3. Native Home Assistant integration | In progress — entry runtime, configuration and climate validated; guided global Repairs implemented, pending CI | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
+| 3. Native Home Assistant integration | In progress — entry runtime, configuration, climate and global Repairs validated; diagnostics and optional mobile notifications implemented, pending CI | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
 | 4. Complete system validation | Planned | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
 | 5. Real hardware and release | Planned | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
 
@@ -29,9 +29,11 @@ are never provisioned on startup. Native configuration now binds an explicitly c
 identity, validates zones and mode read-only, and consumes durable new-installation
 authority before provisioning. No verified physical serial is available; a
 changed physical endpoint requires manual identity verification. Native global Repairs now routes the durable recovery phases and offers explicit
-advanced actions for evidence/settings revisions and peer repair. Optional
-notifications/diagnostics remain to be connected; manual power preparation
-and legacy restoration pathways still need end-to-end UI validation. Native climate entities now use
+advanced actions for evidence/settings revisions and peer repair. Diagnostic sensors and redacted downloads now expose existing counters,
+health, Tacto history, and electrical qualification without additional reads.
+Optional mobile notification delivery uses a bounded independent worker.
+Manual power preparation and legacy restoration pathways still need
+end-to-end UI validation. Native climate entities now use
 confirmed burst samples and verified commands: zone AUTO/OFF, target and
 night preset, plus one common system mode selector. They do not poll separately.
 Entity ID migration and frontend/hardware validation remain in the later milestones.

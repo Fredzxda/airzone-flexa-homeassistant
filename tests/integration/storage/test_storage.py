@@ -5988,10 +5988,10 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await self.wait_runtime(runtime, samples=True)
                 self.assertEqual(runtime.bridge.status, "normal")
-                entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["climate", "select"])
+                entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor"])
             finally:
                 self.assertTrue(await async_unload_entry(self.hass, entry))
-            entries.async_unload_platforms.assert_awaited_once_with(entry, ["climate", "select"])
+            entries.async_unload_platforms.assert_awaited_once_with(entry, ["climate", "select", "sensor", "binary_sensor"])
         self.assertIsNone(entry.runtime_data)
         self.assertTrue(bus.closed)
 
@@ -6275,3 +6275,85 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await reconstruction.record.load())
         self.assertTrue(startup.manager.suspended)
         self.assertEqual(switch.calls, [])
+
+    async def test_native_diagnostic_platforms_are_passive_and_redacted(self):
+        from custom_components.airzone_flexa.sensor import async_setup_entry as sensors_setup
+        from custom_components.airzone_flexa.binary_sensor import async_setup_entry as binary_setup
+        from custom_components.airzone_flexa.diagnostics import async_get_config_entry_diagnostics
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        entry = SimpleNamespace(runtime_data=runtime, data={"provision_token": "secret"})
+        sensors, binary = [], []
+        await sensors_setup(self.hass, entry, sensors.extend)
+        await binary_setup(self.hass, entry, binary.extend)
+        before = list(bus.reads)
+        values = {s.key: s.native_value for s in sensors}
+        self.assertEqual(values["status"], "normal")
+        self.assertEqual(values["presence_bitmap"], 1)
+        self.assertGreaterEqual(values["operations"], 3)
+        self.assertEqual(values["errors"], 0)
+        self.assertEqual(values["success_rate"], 100)
+        self.assertEqual(values["tacto_losses"], 0)
+        self.assertEqual(len(binary), 1)
+        self.assertTrue(binary[0].is_on)
+        report = await async_get_config_entry_diagnostics(self.hass, entry)
+        encoded = json.dumps(report)
+        for private in (self.controller_id, self.entry_id, "127.0.0.1", "secret"):
+            self.assertNotIn(private, encoded)
+        self.assertEqual(bus.reads, before)
+        self.assertEqual(bus.writes, [])
+        runtime.manager.suspend(reason="startup")
+        self.assertFalse(binary[0].available)
+        self.assertIsNone(binary[0].is_on)
+        self.assertTrue(sensors[0].available)
+
+    async def test_native_notification_transitions_deduplicated_and_failure_isolated(self):
+        from custom_components.airzone_flexa.supervision import TransitionNotifications
+        from unittest.mock import AsyncMock
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        notifications = TransitionNotifications(self.hass, "notify.mobile_app_test")
+        self.addAsyncCleanup(notifications.close)
+        send = AsyncMock(side_effect=[OSError("unavailable"), None, None])
+        with patch.object(self.hass.services, "async_call", send):
+            notifications.start()
+            notifications.observe(runtime)
+            runtime.presence.tracker.observe(0)
+            notifications.observe(runtime)
+            notifications.observe(runtime)
+            await asyncio.wait_for(notifications.queue.join(), 1)
+            runtime.presence.tracker.observe(1)
+            notifications.observe(runtime)
+            notifications.observe(runtime)
+            await asyncio.wait_for(notifications.queue.join(), 1)
+            self.assertEqual(send.await_count, 2)
+            self.assertIn("loss confirmed", send.await_args_list[0].args[2]["message"])
+            self.assertIn("returned", send.await_args_list[1].args[2]["message"])
+            self.assertTrue(runtime.control_available)
+            self.assertEqual(bus.writes, [])
+            await notifications.close()
+        self.assertIsNone(notifications.task)
+
+    async def test_native_notifications_are_optional_and_service_is_restricted(self):
+        from custom_components.airzone_flexa.supervision import (
+            TransitionNotifications, valid_notification_service)
+        for value in ("", "notify.mobile_app_phone"):
+            self.assertTrue(valid_notification_service(value))
+        for value in ("switch.turn_off", "notify.notify", "notify.mobile_app_", "bad"):
+            self.assertFalse(valid_notification_service(value))
+        notifications = TransitionNotifications(self.hass, "")
+        notifications.start()
+        self.assertIsNone(notifications.task)
+        await notifications.close()
+
+    async def test_native_diagnostic_statistics_survive_runtime_restart(self):
+        from custom_components.airzone_flexa.sensor import AirzoneDiagnostic
+        runtime, bus, climate, mode = await self.native_climate_fixture()
+        before = AirzoneDiagnostic(runtime, "operations").native_value
+        self.assertGreater(before, 0)
+        await runtime.close()
+        fresh = AirzoneRuntime(self.hass, self.entry_id, self.runtime_config(),
+                               transport=self.runtime_bus(), poll_interval=.01)
+        self.addAsyncCleanup(fresh.close)
+        await fresh.start()
+        await self.wait_runtime(fresh, samples=True)
+        self.assertGreater(AirzoneDiagnostic(fresh, "operations").native_value, before)
+        self.assertEqual(AirzoneDiagnostic(fresh, "errors").native_value, 0)

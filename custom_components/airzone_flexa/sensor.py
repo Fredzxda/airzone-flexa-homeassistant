@@ -1,0 +1,73 @@
+"""Read-only diagnostic sensors, based on existing runtime observations."""
+from homeassistant.components.sensor import SensorEntity, SensorStateClass
+from homeassistant.const import PERCENTAGE
+from homeassistant.helpers.entity import EntityCategory
+
+from .entity import AirzoneEntity
+from .registers import ZONE_PRESENCE
+from .supervision import supervision
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    runtime = entry.runtime_data
+    sensors = [AirzoneDiagnostic(runtime, key) for key in
+        ("status", "health", "presence_bitmap", "operations", "errors",
+         "success_rate", "mean_latency", "max_latency", "retry_count")]
+    if runtime.guard is not None:
+        sensors.append(AirzoneDiagnostic(runtime, "switch_status"))
+    sensors.extend(AirzoneDiagnostic(runtime, "tacto_losses", zone=zone)
+                   for zone in runtime.config.zones)
+    async_add_entities(sensors)
+
+
+class AirzoneDiagnostic(AirzoneEntity, SensorEntity):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, runtime, key, *, zone=None):
+        super().__init__(runtime, key if zone is None else f"{key}_{zone}")
+        self.key = key
+        self.zone = zone
+        self._attr_translation_key = key
+        if zone is not None:
+            self._attr_translation_placeholders = {"zone": str(zone)}
+        if key in ("operations", "errors", "tacto_losses"):
+            self._attr_state_class = SensorStateClass.TOTAL_INCREASING
+        if key == "success_rate":
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        if key in ("mean_latency", "max_latency"):
+            self._attr_native_unit_of_measurement = "ms"
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_entity_registry_enabled_default = False
+
+    @property
+    def available(self):
+        return self.runtime.started and not self.runtime.closed
+
+    @property
+    def native_value(self):
+        rt = self.runtime
+        if self.key == "presence_bitmap":
+            return rt.sample(ZONE_PRESENCE)
+        if self.key == "tacto_losses":
+            return rt.presence.tracker.records[self.zone].loss_count
+        if self.key == "retry_count":
+            return rt.automatic.retries
+        if self.key == "status":
+            return rt.bridge.status if rt.bridge and rt.bridge.status else rt.automatic.status
+        if self.key == "health":
+            return rt.poller.health.state
+        if self.key == "switch_status":
+            return rt.guard.state
+        snapshot = rt.manager.statistics.cumulative_snapshot()
+        operations = snapshot["operations"]
+        if self.key == "operations":
+            return sum(n for k, n in operations.items() if not k.endswith(".cancelled"))
+        if self.key == "errors":
+            return sum(n for k, n in operations.items() if k.endswith(".error"))
+        if self.key == "success_rate":
+            value = snapshot["success_rate"]
+            return None if value is None else round(value * 100, 2)
+        value = snapshot["mean_success_seconds" if self.key == "mean_latency"
+                         else "max_success_seconds"]
+        return None if value is None else round(value * 1000, 1)

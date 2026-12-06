@@ -20,10 +20,13 @@ async def async_setup_entry(hass, entry):
             # any incomplete journals through recovery, not initialization.
             raise ConfigEntryNotReady("Initial journal provisioning incomplete") from err
     runtime = AirzoneRuntime(hass, entry.entry_id, config)
+    from .supervision import TransitionNotifications
+    runtime.notifications = TransitionNotifications(
+        hass, getattr(entry, "options", {}).get("notification_service", ""))
     await runtime.start()
     entry.runtime_data = runtime
     try:
-        await hass.config_entries.async_forward_entry_setups(entry, ["climate", "select"])
+        await hass.config_entries.async_forward_entry_setups(entry, ["climate", "select", "sensor", "binary_sensor"])
     except BaseException:
         await runtime.close()
         entry.runtime_data = None
@@ -33,7 +36,7 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     runtime = entry.runtime_data
-    if not await hass.config_entries.async_unload_platforms(entry, ["climate", "select"]):
+    if not await hass.config_entries.async_unload_platforms(entry, ["climate", "select", "sensor", "binary_sensor"]):
         return False
     await runtime.close()
     entry.runtime_data = None

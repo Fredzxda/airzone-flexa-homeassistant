@@ -506,6 +506,63 @@
           "heat": "Heating"
         }
       }
+    },
+    "sensor": {
+      "status": {
+        "name": "Recovery status"
+      },
+      "health": {
+        "name": "Communication health"
+      },
+      "presence_bitmap": {
+        "name": "Presence bitmap"
+      },
+      "operations": {
+        "name": "Modbus operations"
+      },
+      "errors": {
+        "name": "Modbus errors"
+      },
+      "success_rate": {
+        "name": "Modbus success rate"
+      },
+      "mean_latency": {
+        "name": "Mean operation latency"
+      },
+      "max_latency": {
+        "name": "Maximum operation latency"
+      },
+      "retry_count": {
+        "name": "Startup retries"
+      },
+      "switch_status": {
+        "name": "Power switch state"
+      },
+      "tacto_losses": {
+        "name": "Zone {zone} Tacto losses"
+      }
+    },
+    "binary_sensor": {
+      "tacto_presence": {
+        "name": "Zone {zone} Tacto presence"
+      },
+      "power_qualified": {
+        "name": "Power switch qualified"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Airzone notifications",
+        "description": "Optional: enter a Home Assistant notify.mobile_app_… service. Leave blank to disable notifications. Changing this option reloads the integration without changing its identity or journals.",
+        "data": {
+          "notification_service": "Mobile notification service"
+        }
+      }
+    },
+    "error": {
+      "invalid_notification_service": "Enter a valid notify.mobile_app_ service or leave blank."
     }
   }
 }

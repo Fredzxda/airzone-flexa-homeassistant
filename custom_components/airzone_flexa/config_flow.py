@@ -13,6 +13,10 @@ from .verified_store import StorageError
 class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
     VERSION = 1
 
+    @staticmethod
+    def async_get_options_flow(config_entry):
+        return AirzoneOptionsFlow()
+
     def _form(self, *, errors=None):
         return self.async_show_form(step_id="user", data_schema=vol.Schema({
             vol.Required("host"): str,
@@ -61,3 +65,18 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             "controller_id": controller_id, "host": host, "port": port,
             "device_id": device_id, "zones": list(zones), "switch_id": switch_id,
             "read_mode": "burst", "provision_token": token})
+
+class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
+    async def async_step_init(self, user_input=None):
+        from .supervision import valid_notification_service
+        errors = {}
+        if user_input is not None:
+            service = user_input.get("notification_service", "").strip()
+            if not valid_notification_service(service):
+                errors["notification_service"] = "invalid_notification_service"
+            else:
+                return self.async_create_entry(title="", data={
+                    **self.config_entry.options, "notification_service": service})
+        return self.async_show_form(step_id="init", data_schema=vol.Schema({
+            vol.Required("notification_service", default=self.config_entry.options.get(
+                "notification_service", "")): str}), errors=errors)
