@@ -152,6 +152,61 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
                           er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
         self.assertEqual(self.server.power_events, [])
 
+    async def test_real_transport_handoff_rtu_and_back(self):
+        entry = await self.enroll()
+        manager = self.hass.config_entries
+        registry = er.async_get(self.hass)
+        ids = {e.unique_id: e.entity_id for e in
+               er.async_entries_for_config_entry(registry, entry.entry_id)}
+        climate = self.entity_id("climate", "zone_1")
+        for protocol, rtu in (("rtu_over_tcp", True), ("tcp", False)):
+            old = entry.runtime_data
+            flow = await manager.options.async_init(entry.entry_id)
+            result = await manager.options.async_configure(flow["flow_id"], {
+                "read_mode": "burst", "transport_mode": protocol,
+                "detailed_diagnostics": False, "notification_service": ""})
+            self.assertEqual(result["type"], "form")
+            self.assertEqual(result["step_id"], "transport")
+            self.assertFalse(old.control_available)
+            await self.until(lambda: not self.server.connections)
+            before = len(self.server.requests)
+            await asyncio.sleep(.4)
+            self.assertEqual(len(self.server.requests), before)
+            denied = await manager.options.async_configure(flow["flow_id"], {"confirmed": False})
+            self.assertEqual(denied["type"], "form")
+            self.assertEqual(len(self.server.requests), before)
+            # Change the gateway only after old TCP connection has closed.
+            self.server.rtu = rtu
+            result = await manager.options.async_configure(flow["flow_id"], {"confirmed": True})
+            self.assertEqual(result["type"], "create_entry")
+            await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
+            await self.ready(entry)
+            self.assertTrue(old.closed)
+            self.assertEqual(entry.runtime_data.config.transport_mode, protocol)
+            self.assertFalse(entry.runtime_data.auto_absence_enabled)
+            self.assertEqual({e.unique_id: e.entity_id for e in
+                              er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
+            self.assertTrue(all(req.function == 3 for req in self.server.requests[before:]))
+            if rtu:
+                self.assertTrue(self.server.rtu_requests)
+                self.assertEqual(self.server.bad_crc, 0)
+                await self.hass.services.async_call("climate", "set_temperature",
+                    {"entity_id": climate, "temperature": 24.5}, blocking=True)
+                self.assertEqual(self.server.words[259], 245)
+                self.assertTrue(any(raw[1] == 6 for raw in self.server.rtu_requests))
+                self.assertEqual(self.server.bad_crc, 0)
+        self.assertEqual(self.server.words[259], 245)
+        self.assertEqual(self.server.power_events, [])
+        # Saving identical options must not suspend the current connection.
+        runtime = entry.runtime_data
+        flow = await manager.options.async_init(entry.entry_id)
+        result = await manager.options.async_configure(flow["flow_id"], {
+            "read_mode": "burst", "transport_mode": "tcp",
+            "detailed_diagnostics": False, "notification_service": ""})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertIs(entry.runtime_data, runtime)
+        self.assertTrue(runtime.control_available)
+
     async def test_native_button_service_manual_repair_and_reload(self):
         entry = await self.enroll()
         runtime = entry.runtime_data

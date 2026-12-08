@@ -24,3 +24,20 @@ enabled. Downloadable diagnostics include categorized session counters,
 not raw frames or endpoint details. Counters do not prove that a timeout
 originated on RS485: a passive serial observation would still be needed.
 Physical RTU-over-TCP acceptance remains pending.
+
+## Qualification of 0.1.1 candidate
+
+The owner confirmed green CI at 6841c44. The next candidate adds a real
+loopback TCP lifecycle test with independent RTU CRC16 encoding, fragmented
+responses, verified FC06, two-step transport handoff in both directions,
+unchanged registry IDs, and no simulated electrical operation. CI must pass
+before deployment. The loopback server does not model EW41B serial timing.
+
+For the physical experiment, keep automatic recovery off, capture EW41B
+counters and use passive tcpdump on port 502. Begin with TCP/burst under
+unchanged EW41B settings; then select RTU over TCP in options, wait for the
+confirmation page, change the gateway to None (reboot gateway only if needed),
+and confirm. Inspect received RTU CRC, lengths and responses; compare equal
+register coverage and time windows. If the flow is abandoned or HA restarts
+mid-handoff, restore the gateway to the protocol saved in the entry before
+reloading. Do not cut Flexa power or start an additional Modbus client.

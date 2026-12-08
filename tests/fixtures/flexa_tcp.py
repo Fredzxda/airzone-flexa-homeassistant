@@ -1,6 +1,6 @@
 """Independent, loopback-only six-zone Modbus TCP model for system tests.
 
-Implements MBAP framing and FC03/FC06, without pymodbus server internals.
+Implements MBAP and RTU framing and FC03/FC06, without pymodbus server internals.
 This is a protocol test double, not a physical Flexa thermal model.
 """
 import asyncio
@@ -17,8 +17,21 @@ class Request:
     argument: int
 
 
+def rtu_crc(data):
+    """Independent Modbus CRC16, low byte first on the wire."""
+    crc = 0xffff
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xa001 if crc & 1 else 0)
+    return struct.pack("<H", crc)
+
+
 class FlexaTCP:
     def __init__(self):
+        self.rtu = False
+        self.bad_crc = 0
+        self.rtu_requests = []
         self.words = {address: 0 for address in range(25)}
         self.words.update({0: 0x8004, 9: 63})
         for zone in range(1, 7):
@@ -87,11 +100,19 @@ class FlexaTCP:
         self.tasks.add(task)
         try:
             while True:
-                header = await reader.readexactly(7)
-                transaction, protocol, length, unit = struct.unpack(">HHHB", header)
-                if protocol != 0 or not 2 <= length <= 254:
-                    break
-                pdu = await reader.readexactly(length - 1)
+                if self.rtu:
+                    raw = await reader.readexactly(8)
+                    if rtu_crc(raw[:-2]) != raw[-2:]:
+                        self.bad_crc += 1
+                        break
+                    unit, pdu = raw[0], raw[1:-2]
+                    self.rtu_requests.append(raw)
+                else:
+                    header = await reader.readexactly(7)
+                    transaction, protocol, length, unit = struct.unpack(">HHHB", header)
+                    if protocol != 0 or not 2 <= length <= 254:
+                        break
+                    pdu = await reader.readexactly(length - 1)
                 if len(pdu) != 5:
                     break
                 function, address, argument = struct.unpack(">BHH", pdu)
@@ -102,8 +123,18 @@ class FlexaTCP:
                     self.drop_next.discard(key)
                     break
                 response = self._respond(unit, function, address, argument)
-                writer.write(struct.pack(">HHHB", transaction, 0,
-                                         len(response) + 1, unit) + response)
+                if self.rtu:
+                    raw = bytes((unit,)) + response
+                    # Split an RTU reply across TCP writes. The framer must
+                    # reassemble bytes, not assume a TCP packet is an RTU frame.
+                    packet = raw + rtu_crc(raw)
+                    writer.write(packet[:3])
+                    await writer.drain()
+                    await asyncio.sleep(.002)
+                    writer.write(packet[3:])
+                else:
+                    writer.write(struct.pack(">HHHB", transaction, 0,
+                                             len(response) + 1, unit) + response)
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
