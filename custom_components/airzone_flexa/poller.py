@@ -7,7 +7,7 @@ from .read_mode import READ_UNIT, READ_BURST, READ_MODES
 from .presence import PresenceTracker
 from .registers import (
     SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET, ZONE_CURRENT,
-    ZONE_MIN, ZONE_MAX, presence_mask, present_zones, zone_address,
+    ZONE_MIN, ZONE_MAX, ZONE_MASTER, presence_mask, present_zones, zone_address,
 )
 
 
@@ -68,7 +68,7 @@ class Poller:
         return result, now
 
     def _invalidate_zone(self, zone):
-        for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX):
+        for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX, ZONE_MASTER):
             address = zone_address(zone, offset)
             self.samples.pop(address, None)
             self.due.pop(address, None)
@@ -183,7 +183,7 @@ class Poller:
                     finished = loop.time()
                     words = result.value if result.status == "confirmed" else None
                     offsets = (range(count) if address in self.system_blocks else
-                               (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX))
+                               (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX, ZONE_MASTER))
                     for offset in offsets:
                         self.samples[address + offset] = Sample(
                             words[offset] if words is not None else None, finished)

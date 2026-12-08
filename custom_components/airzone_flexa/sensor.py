@@ -1,10 +1,11 @@
 """Read-only diagnostic sensors, based on existing runtime observations."""
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.helpers.entity import EntityCategory
 
 from .entity import AirzoneEntity
-from .registers import ZONE_PRESENCE
+from .registers import (ZONE_PRESENCE, ZONE_STATE, ZONE_MIN, ZONE_MAX, ZONE_TARGET,
+                        ZONE_MASTER, ZONE_CURRENT, decode_temperature, zone_address)
 from .supervision import supervision
 
 
@@ -19,6 +20,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
                    for zone in runtime.config.zones)
     sensors.extend(SystemRegister(runtime, address)
                    for address in range(25) if address != ZONE_PRESENCE)
+    sensors.extend(ZoneRegister(runtime, zone, key, offset, temperature=temperature)
+                   for zone in runtime.config.zones
+                   for key, offset, temperature in ZONE_REGISTERS)
     async_add_entities(sensors)
 
 
@@ -91,3 +95,42 @@ class SystemRegister(AirzoneEntity, SensorEntity):
     @property
     def native_value(self):
         return self.runtime.sample(self.address)
+
+
+# Only documented offsets already included in the scheduled zone burst.
+ZONE_REGISTERS = (
+    ("zone_state_word", ZONE_STATE, False),
+    ("zone_minimum", ZONE_MIN, True),
+    ("zone_maximum", ZONE_MAX, True),
+    ("zone_target", ZONE_TARGET, True),
+    ("zone_master_word", ZONE_MASTER, False),
+    ("zone_current", ZONE_CURRENT, True),
+)
+
+
+class ZoneRegister(AirzoneEntity, SensorEntity):
+    """Read-only zone diagnostics; never create a new bus request."""
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, runtime, zone, key, offset, *, temperature=False):
+        super().__init__(runtime, f"{key}_{zone}")
+        self.zone = zone
+        self.address = zone_address(zone, offset)
+        self.temperature = temperature
+        self._attr_translation_key = key
+        self._attr_translation_placeholders = {"zone": str(zone)}
+        if temperature:
+            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+
+    @property
+    def native_value(self):
+        if not self.runtime.zone_available(self.zone):
+            return None
+        word = self.runtime.sample(self.address)
+        if word is None:
+            return None
+        return decode_temperature(word) if self.temperature else word
+
+    @property
+    def available(self):
+        return self.native_value is not None

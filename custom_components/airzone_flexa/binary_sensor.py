@@ -3,12 +3,15 @@ from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySen
 from homeassistant.helpers.entity import EntityCategory
 
 from .entity import AirzoneEntity
-from .registers import ZONE_PRESENCE, presence_mask
+from .registers import (ZONE_PRESENCE, ZONE_STATE, ENABLED_MASK, NIGHT_MASK,
+                        SCHEDULE_DISABLED_MASK, presence_mask, zone_address)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = entry.runtime_data
     entities = [TactoPresence(runtime, zone) for zone in runtime.config.zones]
+    entities.extend(ZoneFlag(runtime, zone, key, mask)
+                    for zone in runtime.config.zones for key, mask in ZONE_FLAGS)
     if runtime.guard is not None:
         entities.append(PowerQualified(runtime))
     async_add_entities(entities)
@@ -49,3 +52,30 @@ class PowerQualified(AirzoneEntity, BinarySensorEntity):
     def is_on(self):
         return (self.runtime.control_available
                 and self.runtime.guard.can_restart(self.runtime.power.clock()))
+
+
+ZONE_FLAGS = (("zone_enabled", ENABLED_MASK), ("zone_night", NIGHT_MASK),
+              ("zone_schedules_disabled", SCHEDULE_DISABLED_MASK))
+
+
+class ZoneFlag(AirzoneEntity, BinarySensorEntity):
+    """Expose confirmed state bits without polling or optimistic defaults."""
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, runtime, zone, key, mask):
+        super().__init__(runtime, f"{key}_{zone}")
+        self.zone = zone
+        self.mask = mask
+        self._attr_translation_key = key
+        self._attr_translation_placeholders = {"zone": str(zone)}
+
+    @property
+    def is_on(self):
+        if not self.runtime.zone_available(self.zone):
+            return None
+        word = self.runtime.sample(zone_address(self.zone, ZONE_STATE))
+        return None if word is None else bool(word & self.mask)
+
+    @property
+    def available(self):
+        return self.is_on is not None

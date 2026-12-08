@@ -50,9 +50,11 @@ comparisons. Explicitly map template conditions and service option arguments
 or preserve the legacy selector as a compatibility wrapper without raw
 Modbus writes. Preserve the climate entity IDs, auto/off and sleep/none
 semantics, and numeric bitmap. Preserve enabled flags and script contracts
-until all callers are migrated. Zone master and experimental offsets 11–13
-are not exposed by the native zone samples; audit whether they are required
-before adding any reads. Google Assistant exposure, YAML-only configuration,
+until all callers are migrated. Zone state, master word, min/max/target/current temperatures and enabled,
+night and schedule-disabled flags now have native read-only entities backed
+by the existing 11-word burst (pending CI). No independent polls or fallback.
+Experimental offsets 11–13 remain outside the burst; audit actual consumers
+before considering further reads. Google Assistant exposure, YAML-only configuration,
 external callers, restorable backup, switch identity and legacy restoration
 state still require confirmation. Keep the exact private mapping in the
 owner's local inventory, not in public documentation.
@@ -75,7 +77,7 @@ write is still a write and requires owner approval.
 | Global mode selector | Native shared select; explicitly map legacy option strings to off/cool/fan/heat, including consumers comparing state text. |
 | Presence bitmap | Native diagnostic presence_bitmap; check numeric type, unavailable/unknown behavior, and consumers. |
 | Tacto presence | Native per-zone connectivity binary sensors; unknown is not absent. |
-| Zone state/enable/night and raw mode sensors | Not all legacy zone raw/derived entities are exposed. Use native climate attributes or confirmed cached samples via compatibility entities. Audit each consumer; do not add independent polling. |
+| Zone state/enable/night and raw mode sensors | Native read-only zone state/master/temperature sensors and enabled/night/schedule-disabled flags use confirmed cached samples. Map their IDs or preserve local wrappers; unknown/unavailable is never off. No independent polling. |
 | Other raw system and diagnostic registers | All 25 system words are now exposed by scheduled bursts and the independent presence probe, pending CI. Other zone offsets must still be audited. |
 | Daily clock correction (register 4) | Implemented as a bounded daily 04:15–04:25 check through the single manager (pending CI); preserves high bits and tolerates two minutes including rollover. Retire the legacy writer. Do not run legacy writer in parallel. |
 | Legacy recovery scripts/automations | Disable only after outstanding work is resolved, verify new maintenance and repair pathway. Never translate a legacy retry into a fresh cut. |
@@ -85,6 +87,31 @@ No automatic migration of legacy in-flight restoration data is implemented.
 A live unresolved restoration is a stop condition, not permission to initialize
 an empty native inventory. Native new-installation confirmation is only for
 new native journals after the old obligations have been resolved.
+
+### Compatibility implementation and migration rules
+
+Native unique ID suffixes per configured zone are `zone_state_word_N`,
+`zone_master_word_N`, `zone_minimum_N`, `zone_maximum_N`, `zone_target_N`,
+`zone_current_N`, `zone_enabled_N`, `zone_night_N` and
+`zone_schedules_disabled_N`. These read confirmed cached values only.
+Temperatures are decoded as signed tenths of a degree; the master register
+remains an unsigned raw word. The schedule-disabled bit is read-only.
+Missing zones, failed bursts and suspended control do not expose false/off
+or stale readings. Use registry mapping for existing callers; keep the
+unrelated local presence policy outside the integration.
+
+Keep the native global mode options language-neutral (off/cool/fan/heat).
+The local legacy French selector may remain as a template wrapper reading the
+native select and translating options back through select.select_option.
+It must not call any legacy Modbus writer. Alternatively, update all consumers
+and use the native select directly. Do not have two command implementations.
+Retain existing script IDs where needed; delegate zone activation and night
+mode to native climate turn_on/turn_off and set_preset_mode, global changes
+to the native select, and explicit maintenance to the native button after
+the required authorization. Do not redirect automatic legacy loss alerts to
+the maintenance button: notifications and optional native absence recovery
+are separate from a deliberate maintenance request. Check actual parameter
+contracts and current mode handling before writing local wrappers.
 
 ## C. Owner-authorized cutover (initially no electrical control)
 

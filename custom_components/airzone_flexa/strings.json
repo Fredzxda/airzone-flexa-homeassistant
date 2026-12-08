@@ -670,6 +670,24 @@
       },
       "system_register": {
         "name": "System register {address}"
+      },
+      "zone_state_word": {
+        "name": "Zone {zone} state word"
+      },
+      "zone_minimum": {
+        "name": "Zone {zone} minimum temperature"
+      },
+      "zone_maximum": {
+        "name": "Zone {zone} maximum temperature"
+      },
+      "zone_target": {
+        "name": "Zone {zone} target temperature"
+      },
+      "zone_master_word": {
+        "name": "Zone {zone} master thermostat word"
+      },
+      "zone_current": {
+        "name": "Zone {zone} current temperature"
       }
     },
     "binary_sensor": {
@@ -678,6 +696,15 @@
       },
       "power_qualified": {
         "name": "Power switch qualified"
+      },
+      "zone_enabled": {
+        "name": "Zone {zone} enabled"
+      },
+      "zone_night": {
+        "name": "Zone {zone} night mode"
+      },
+      "zone_schedules_disabled": {
+        "name": "Zone {zone} schedules disabled"
       }
     },
     "button": {

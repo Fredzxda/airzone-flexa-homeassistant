@@ -147,15 +147,33 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejected_burst_invalidates_only_zone_and_never_falls_back(self):
         runtime = await self.runtime()
         await self.ready(runtime)
+        from custom_components.airzone_flexa.sensor import ZoneRegister
+        from custom_components.airzone_flexa.binary_sensor import ZoneFlag
+        from custom_components.airzone_flexa.registers import ZONE_MASTER, ENABLED_MASK
+        master = ZoneRegister(runtime, 6, "zone_master_word", ZONE_MASTER)
+        enabled = ZoneFlag(runtime, 6, "zone_enabled", ENABLED_MASK)
+        self.assertEqual(master.native_value, 0)
+        self.assertTrue(enabled.is_on)
+        before = len(self.server.requests)
+        self.assertTrue(master.available)
+        self.assertTrue(enabled.available)
+        self.assertEqual(len(self.server.requests), before)
         self.server.reject_bursts.add(1536)
         runtime.poller.due[1536] = 0
         await self.until(lambda: not runtime.zone_available(6))
+        self.assertFalse(master.available)
+        self.assertIsNone(master.native_value)
+        self.assertFalse(enabled.available)
+        self.assertIsNone(enabled.is_on)
+        self.assertIsNone(runtime.sample(1540))
         self.assertTrue(runtime.zone_available(5))
         self.assertTrue(all(r.argument == 11 for r in self.server.requests
                             if r.function == 3 and r.address >= 256))
         self.server.reject_bursts.clear()
         runtime.poller.due[1536] = 0
         await self.until(lambda: runtime.zone_available(6))
+        self.assertTrue(master.available)
+        self.assertTrue(enabled.is_on)
         self.assertEqual(runtime.manager.statistics.cumulative_snapshot()["errors_by_address"][1536], 1)
 
     async def test_transport_disconnect_reconnect_and_unverified_write(self):

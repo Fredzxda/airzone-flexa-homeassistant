@@ -88,8 +88,16 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(e.domain == "climate" for e in entities), 6)
         self.assertEqual(sum(e.domain == "select" for e in entities), 1)
         self.assertEqual(sum(e.domain == "button" for e in entities), 1)
-        self.assertEqual(sum(e.domain == "binary_sensor" for e in entities), 6)
-        self.assertGreaterEqual(sum(e.domain == "sensor" for e in entities), 12)
+        self.assertEqual(sum(e.domain == "binary_sensor" for e in entities), 24)
+        self.assertGreaterEqual(sum(e.domain == "sensor" for e in entities), 76)
+        # Real HA state and registry contracts used by legacy consumers.
+        for domain, suffix, expected in (
+                ("sensor", "zone_state_word_1", "2054"),
+                ("sensor", "zone_master_word_1", "1"),
+                ("binary_sensor", "zone_enabled_1", "on"),
+                ("binary_sensor", "zone_night_1", "off"),
+                ("binary_sensor", "zone_schedules_disabled_1", "on")):
+            self.assertEqual(self.hass.states.get(self.entity_id(domain, suffix)).state, expected)
         devices = dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
         self.assertEqual(len(devices), 1)
         climate = next(e.entity_id for e in entities if e.domain == "climate"
@@ -98,6 +106,8 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             {"entity_id": climate, "temperature": 24.5}, blocking=True)
         self.assertEqual(self.server.words[259], 245)
         self.assertEqual(self.hass.states.get(climate).attributes["temperature"], 24.5)
+        target = self.entity_id("sensor", "zone_target_1")
+        self.assertEqual(float(self.hass.states.get(target).state), 24.5)
         self.assertFalse(runtime.auto_absence_enabled)
         self.assertFalse(runtime.notifications.service)
         self.assertTrue(await self.hass.config_entries.async_reload(entry.entry_id))
