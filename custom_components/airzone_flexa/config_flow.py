@@ -180,7 +180,8 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             vol.Required("read_mode", default=current.read_mode): _choice(READ_MODES, "read_mode"),
             vol.Required("transport_mode", default=current.transport_mode): _choice(TRANSPORT_MODES, "transport_mode"),
             vol.Required("detailed_diagnostics", default=current.detailed_diagnostics): bool,
-            vol.Optional("notification_service", default=(saved_service if saved_service in choices\n                         else _NO_NOTIFICATION)): _choice(choices, "notification_service")}
+            vol.Optional("notification_service", default=(saved_service if saved_service in choices
+                         else _NO_NOTIFICATION)): _choice(choices, "notification_service")}
         if entry.data.get("switch_id") is not None:
             fields[vol.Required("automatic_absence_recovery",
                 default=entry.options.get("automatic_absence_recovery", False))] = bool
