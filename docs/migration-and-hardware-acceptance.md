@@ -52,11 +52,13 @@ Modbus writes. Preserve the climate entity IDs, auto/off and sleep/none
 semantics, and numeric bitmap. Preserve enabled flags and script contracts
 until all callers are migrated. Zone state, master word, min/max/target/current temperatures and enabled,
 night and schedule-disabled flags now have native read-only entities backed
-by the existing 11-word burst (pending CI). No independent polls or fallback.
+by the existing 11-word burst (CI validated at b30a39c, owner confirmation). No independent polls or fallback.
 Experimental offsets 11–13 remain outside the burst; audit actual consumers
-before considering further reads. Google Assistant exposure, YAML-only configuration,
-external callers, restorable backup, switch identity and legacy restoration
-state still require confirmation. Keep the exact private mapping in the
+before considering further reads. A subsequent read-only audit confirmed the
+legacy YAML TCP hub, current switch used by the legacy reset script, four
+Google Assistant YAML exposures and script contracts. No live changes.
+External consumers, restorable backup, precise owner-approved ID mapping and
+legacy restoration state still require confirmation. Keep the exact private mapping in the
 owner's local inventory, not in public documentation.
 
 Native scheduled system traffic consists of FC03 blocks 0–8 (9 words),
@@ -78,8 +80,8 @@ write is still a write and requires owner approval.
 | Presence bitmap | Native diagnostic presence_bitmap; check numeric type, unavailable/unknown behavior, and consumers. |
 | Tacto presence | Native per-zone connectivity binary sensors; unknown is not absent. |
 | Zone state/enable/night and raw mode sensors | Native read-only zone state/master/temperature sensors and enabled/night/schedule-disabled flags use confirmed cached samples. Map their IDs or preserve local wrappers; unknown/unavailable is never off. No independent polling. |
-| Other raw system and diagnostic registers | All 25 system words are now exposed by scheduled bursts and the independent presence probe, pending CI. Other zone offsets must still be audited. |
-| Daily clock correction (register 4) | Implemented as a bounded daily 04:15–04:25 check through the single manager (pending CI); preserves high bits and tolerates two minutes including rollover. Retire the legacy writer. Do not run legacy writer in parallel. |
+| Other raw system and diagnostic registers | All 25 system words are now exposed by scheduled bursts and the independent presence probe, CI validated at b30a39c, owner confirmation. Other zone offsets must still be audited. |
+| Daily clock correction (register 4) | Implemented as a bounded daily 04:15–04:25 check through the single manager (CI validated at b30a39c, owner confirmation); preserves high bits and tolerates two minutes including rollover. Retire the legacy writer. Do not run legacy writer in parallel. |
 | Legacy recovery scripts/automations | Disable only after outstanding work is resolved, verify new maintenance and repair pathway. Never translate a legacy retry into a fresh cut. |
 | Presence automations, NSPanel, Google Assistant, dashboards | Preserve personal policy outside integration. Verify IDs and expected modes/presets/attributes and refresh bindings only where needed. |
 
@@ -112,6 +114,11 @@ the required authorization. Do not redirect automatic legacy loss alerts to
 the maintenance button: notifications and optional native absence recovery
 are separate from a deliberate maintenance request. Check actual parameter
 contracts and current mode handling before writing local wrappers.
+
+See [legacy migration recipes](legacy-migration-recipes.md) for the concrete
+wrapper patterns, signed-word compatibility and collision-safe registry
+handoff. Local Google Assistant YAML exposure depends on the exact climate
+entity IDs; cloud assistant settings are not evidence of local YAML exposure.
 
 ## C. Owner-authorized cutover (initially no electrical control)
 
@@ -149,7 +156,7 @@ unresolved obligation, new systematic errors or incorrect mapping.
 | Automatic absence recovery | Keep disabled until previous gates pass and owner explicitly enables it. Do not intentionally force RF outages just for a production test. |
 
 Native reconfigure now supports adding, replacing or removing the switch when
-all existing obligations are clear (pending CI). The untouched old marker
+all existing obligations are clear (CI validated at b30a39c, owner confirmation). The untouched old marker
 requires explicit Repairs identity confirmation after reload. When no other
 obligations remain, this yields switch_repaired; confirm the separate startup
 retry in Repairs to resume ordinary polling in degraded mode. Electrical

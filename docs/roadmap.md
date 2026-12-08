@@ -1,9 +1,8 @@
 # Native integration roadmap — fixed delivery milestones
 
-Updated 2026-12-06. Validated baseline: `cd35cff` on `dev/native-integration`.
-CI baseline: 277 unit tests, 23 conventional integration tests, 229 real-storage
-integration tests, 14 TCP system tests and 2 native lifecycle tests; HACS and hassfest passed
-(545 tests, owner confirmation).
+Updated 2026-12-08. Latest owner-confirmed green CI: `b30a39c` on
+`dev/native-integration` (all seven jobs). Historical milestone 4 baseline:
+`cd35cff` (545 tests, owner confirmation). Native hardware qualification remains open.
 
 ## Fixed scope and delivery rule
 
@@ -19,7 +18,7 @@ until its stated acceptance criteria pass.
 | 2. Final recovery release | Complete within component scope (CI at `b45eb8a`) | Verify resolved obligations and live approved settings, preserve complete archive, restore ready inventory, remove active hold last, resume ordinary startup normal/degraded, resume interrupted release. |
 | 3. Native Home Assistant integration | Complete within component scope (CI at `08173c6`) | Wire config-entry runtime, strict inventory lifecycle, controller identity, HA switch adapter, Repairs workflows, diagnostics, optional notifications and persisted statistics; exercise issue lifecycle and restart/unload. |
 | 4. Complete system validation | Complete (CI at `cd35cff`, owner confirmation) | Six-zone Modbus TCP simulator, end-to-end HA lifecycle and fault tests, ordinary burst traffic and timings, safe electrical requalification. |
-| 5. Real hardware and release | In progress — pre-migration compatibility implementation, pending CI; hardware trials not authorized | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
+| 5. Real hardware and release | In progress — compatibility entities CI validated; local migration preparation; hardware trials not authorized | Explicit user authorization for hardware trials, migration, documentation, release review and separate approval before main. |
 
 ## Completed milestone 3 delivery
 
@@ -67,9 +66,13 @@ tests/system/README.md. Real browser frontend and hardware remain milestone 5.
 See [migration and hardware acceptance](migration-and-hardware-acceptance.md).
 Begin with a read-only inventory of current consumers and unresolved recovery
 obligations. No parallel active Modbus client. Preserve entity IDs or explicitly
-map callers, including raw sensors and daily clock correction. System raw registers 0–24, daily clock correction and controlled switch
-reconfiguration are now implemented pending CI. Other compatibility dependencies
-must still be audited before disabling legacy paths. Automatic recovery remains disabled during
+map callers, including raw sensors and daily clock correction. System raw registers 0–24, daily clock correction, controlled switch
+reconfiguration and cached zone compatibility entities are implemented and
+CI validated at `b30a39c` (owner confirmation). Read-only audit confirms
+legacy scripts, YAML Modbus and local Google Assistant exposure. See
+[legacy migration recipes](legacy-migration-recipes.md) for registry mapping,
+signed-word compatibility, script contracts and cutover checks. Final owner
+mapping, backup, obligation review and physical acceptance remain open. Automatic recovery remains disabled during
 initial hardware trials. User approval is required before any live cutover,
 write or electrical recovery test. Publication/main approval is separate.
 
