@@ -328,9 +328,9 @@
     "step": {
       "init": {
         "title": "Airzone communication and notifications",
-        "description": "Select the transport and read strategy. Changes reload the integration without changing its identity. Leave the mobile notification service blank to disable notifications. Automatic recovery requires a qualified switch and fresh settings snapshot. Communication failure alone never authorizes a cut.",
+        "description": "Select the transport and read strategy. Changes reload the integration without changing its identity. Choose No notifications to disable them. Automatic recovery requires a qualified switch and fresh settings snapshot. Communication failure alone never authorizes a cut.",
         "data": {
-          "notification_service": "Mobile notification service",
+          "notification_service": "Mobile notification destination (optional)",
           "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos",
           "read_mode": "Register reading mode",
           "transport_mode": "Communication protocol",
@@ -346,7 +346,7 @@
       }
     },
     "error": {
-      "invalid_notification_service": "Enter a valid notify.mobile_app_ service or leave blank.",
+      "invalid_notification_service": "Choose an available mobile destination or No notifications.",
       "invalid_communication": "Invalid communication parameter.",
       "communication_change_blocked": "Command in progress or unresolved recovery. Retry when the system is stable.",
       "confirmation_required": "Explicit confirmation required."
@@ -363,6 +363,11 @@
       "options": {
         "tcp": "Modbus TCP",
         "rtu_over_tcp": "Modbus RTU over TCP"
+      }
+    },
+    "notification_service": {
+      "options": {
+        "none": "No notifications"
       }
     }
   }

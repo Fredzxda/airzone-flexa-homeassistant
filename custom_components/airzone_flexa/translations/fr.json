@@ -719,9 +719,9 @@
     "step": {
       "init": {
         "title": "Communication et notifications Airzone",
-        "description": "Choisissez le transport et la stratégie de lecture. Les changements rechargent l’intégration sans modifier son identité. Laissez le service de notification mobile vide pour le désactiver. La récupération automatique exige un interrupteur qualifié et une sauvegarde récente des paramètres. Les erreurs de communication seules n’autorisent jamais une coupure.",
+        "description": "Choisissez le transport et la stratégie de lecture. Les changements rechargent l’intégration sans modifier son identité. Choisissez « Aucune notification » pour les désactiver. La récupération automatique exige un interrupteur qualifié et une sauvegarde récente des paramètres. Les erreurs de communication seules n’autorisent jamais une coupure.",
         "data": {
-          "notification_service": "Service de notification mobile",
+          "notification_service": "Destination des notifications mobiles (facultatif)",
           "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos",
           "read_mode": "Mode de lecture",
           "transport_mode": "Protocole de communication",
@@ -737,7 +737,7 @@
       }
     },
     "error": {
-      "invalid_notification_service": "Indiquez un service notify.mobile_app_ valide ou laissez vide.",
+      "invalid_notification_service": "Choisissez une destination mobile disponible ou Aucune notification.",
       "invalid_communication": "Paramètre de communication invalide.",
       "communication_change_blocked": "Commande en cours ou récupération non résolue. Réessayez lorsque le système est stable.",
       "confirmation_required": "Confirmation explicite requise."
@@ -754,6 +754,11 @@
       "options": {
         "tcp": "Modbus TCP",
         "rtu_over_tcp": "Modbus RTU over TCP"
+      }
+    },
+    "notification_service": {
+      "options": {
+        "none": "Aucune notification"
       }
     }
   }

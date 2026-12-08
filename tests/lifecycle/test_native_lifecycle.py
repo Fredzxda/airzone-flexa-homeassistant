@@ -143,13 +143,44 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flow["type"], "form")
         result = await self.hass.config_entries.options.async_configure(flow["flow_id"], {
             "read_mode": "unit", "transport_mode": "tcp",
-            "detailed_diagnostics": False, "notification_service": ""})
+            "detailed_diagnostics": False, "notification_service": "none"})
         self.assertEqual(result["type"], "create_entry")
         await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
         self.assertTrue(old.closed)
         self.assertEqual(entry.runtime_data.poller.read_mode, "unit")
         self.assertEqual({e.unique_id: e.entity_id for e in
                           er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
+        self.assertEqual(self.server.power_events, [])
+
+    async def test_notification_selector_uses_registered_mobile_actions(self):
+        from custom_components.airzone_flexa.config_flow import _notification_choices
+        async def handler(call):
+            pass
+        self.hass.services.async_register("notify", "mobile_app_test_phone", handler)
+        self.hass.services.async_register("notify", "not_mobile", handler)
+        self.assertIn("notify.mobile_app_test_phone", _notification_choices(self.hass, ""))
+        self.assertNotIn("notify.not_mobile", _notification_choices(self.hass, ""))
+        self.assertEqual(_notification_choices(self.hass, "")[0], "none")
+        self.assertIn("notify.mobile_app_removed",
+                      _notification_choices(self.hass, "notify.mobile_app_removed"))
+        entry = await self.enroll()
+        manager = self.hass.config_entries
+        for selected, stored in (("notify.mobile_app_test_phone", "notify.mobile_app_test_phone"),
+                                 ("none", "")):
+            old = entry.runtime_data
+            flow = await manager.options.async_init(entry.entry_id)
+            schema = flow["data_schema"]
+            field = next(key for key in schema.schema if key.schema == "notification_service")
+            import voluptuous as vol
+            self.assertIsInstance(field, vol.Optional)
+            result = await manager.options.async_configure(flow["flow_id"], {
+                "read_mode": "burst", "transport_mode": "tcp",
+                "detailed_diagnostics": False, "notification_service": selected})
+            self.assertEqual(result["type"], "create_entry")
+            await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
+            await self.ready(entry)
+            self.assertEqual(entry.options["notification_service"], stored)
+            self.assertEqual(entry.runtime_data.notifications.service, stored)
         self.assertEqual(self.server.power_events, [])
 
     async def test_real_transport_handoff_rtu_and_back(self):
@@ -164,7 +195,7 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             flow = await manager.options.async_init(entry.entry_id)
             result = await manager.options.async_configure(flow["flow_id"], {
                 "read_mode": "burst", "transport_mode": protocol,
-                "detailed_diagnostics": False, "notification_service": ""})
+                "detailed_diagnostics": False, "notification_service": "none"})
             self.assertEqual(result["type"], "form")
             self.assertEqual(result["step_id"], "transport")
             self.assertFalse(old.control_available)
@@ -202,7 +233,7 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         flow = await manager.options.async_init(entry.entry_id)
         result = await manager.options.async_configure(flow["flow_id"], {
             "read_mode": "burst", "transport_mode": "tcp",
-            "detailed_diagnostics": False, "notification_service": ""})
+            "detailed_diagnostics": False, "notification_service": "none"})
         self.assertEqual(result["type"], "create_entry")
         self.assertIs(entry.runtime_data, runtime)
         self.assertTrue(runtime.control_available)

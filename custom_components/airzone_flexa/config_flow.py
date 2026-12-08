@@ -114,6 +114,23 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
         return self.async_show_form(step_id="reconfigure",
             data_schema=vol.Schema(fields), errors=errors)
 
+_NO_NOTIFICATION = "none"
+
+
+def _notification_choices(hass, current):
+    """List actual Mobile App actions, not notify entities.
+
+    Preserve a configured destination even if its action is temporarily absent.
+    Do not silently disable existing notifications during an unrelated edit.
+    """
+    from .supervision import valid_notification_service
+    available = {f"notify.{name}" for name in hass.services.async_services().get("notify", {})
+                 if valid_notification_service(f"notify.{name}")}
+    if current and valid_notification_service(current):
+        available.add(current)
+    return [_NO_NOTIFICATION, *sorted(available)]
+
+
 class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
         from homeassistant.exceptions import HomeAssistantError
@@ -121,12 +138,15 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
         entry = self.config_entry
         errors = {}
         current = RuntimeConfig.from_entry(entry)
+        saved_service = entry.options.get("notification_service", "")
+        choices = _notification_choices(self.hass, saved_service)
         if user_input is not None:
-            service = user_input.get("notification_service", "").strip()
+            selected = user_input.get("notification_service", _NO_NOTIFICATION)
+            service = "" if selected == _NO_NOTIFICATION else selected
             read_mode = user_input.get("read_mode", current.read_mode)
             transport_mode = user_input.get("transport_mode", current.transport_mode)
             detailed = user_input.get("detailed_diagnostics", current.detailed_diagnostics)
-            if not valid_notification_service(service):
+            if not valid_notification_service(service) or selected not in choices:
                 errors["notification_service"] = "invalid_notification_service"
             elif read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES or type(detailed) is not bool:
                 errors["base"] = "invalid_communication"
@@ -160,7 +180,7 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             vol.Required("read_mode", default=current.read_mode): _choice(READ_MODES, "read_mode"),
             vol.Required("transport_mode", default=current.transport_mode): _choice(TRANSPORT_MODES, "transport_mode"),
             vol.Required("detailed_diagnostics", default=current.detailed_diagnostics): bool,
-            vol.Required("notification_service", default=entry.options.get("notification_service", "")): str}
+            vol.Optional("notification_service", default=(saved_service if saved_service in choices\n                         else _NO_NOTIFICATION)): _choice(choices, "notification_service")}
         if entry.data.get("switch_id") is not None:
             fields[vol.Required("automatic_absence_recovery",
                 default=entry.options.get("automatic_absence_recovery", False))] = bool
