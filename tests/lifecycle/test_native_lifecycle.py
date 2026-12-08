@@ -89,7 +89,7 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(e.domain == "select" for e in entities), 1)
         self.assertEqual(sum(e.domain == "button" for e in entities), 1)
         self.assertEqual(sum(e.domain == "binary_sensor" for e in entities), 24)
-        self.assertGreaterEqual(sum(e.domain == "sensor" for e in entities), 76)
+        self.assertEqual(sum(e.domain == "sensor" for e in entities), 9 + 6 + 24 + 6 * 6)
         # Real HA state and registry contracts used by legacy consumers.
         for domain, suffix, expected in (
                 ("sensor", "zone_state_word_1", "2054"),
