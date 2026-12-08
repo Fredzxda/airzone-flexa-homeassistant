@@ -137,6 +137,9 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                            "automatic_absence_recovery": (
                                entry.data.get("switch_id") is not None
                                and user_input.get("automatic_absence_recovery") is True)}
+                if pending == entry.options:
+                    # No reload is guaranteed for unchanged options. Do not pause.
+                    return self.async_create_entry(title="", data=pending)
                 runtime = getattr(entry, "runtime_data", None)
                 try:
                     if runtime is None:
