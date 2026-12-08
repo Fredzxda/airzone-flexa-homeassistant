@@ -10,7 +10,9 @@
           "device_id": "Identifiant Modbus",
           "zones": "Zones configurées",
           "switch_id": "Interrupteur d’alimentation (facultatif)",
-          "confirmed_new": "Je confirme cette nouvelle installation et l’association physique du contrôleur et de l’interrupteur"
+          "confirmed_new": "Je confirme cette nouvelle installation et l’association physique du contrôleur et de l’interrupteur",
+          "read_mode": "Mode de lecture",
+          "transport_mode": "Protocole de communication"
         }
       },
       "reconfigure": {
@@ -716,16 +718,43 @@
   "options": {
     "step": {
       "init": {
-        "title": "Notifications Airzone",
-        "description": "Facultatif : indiquez un service notify.mobile_app_… de Home Assistant. Laissez vide pour désactiver les notifications. La modification recharge l’intégration sans modifier son identité ni ses journaux. La récupération automatique est désactivée par défaut. Elle exige un interrupteur qualifié et une sauvegarde complète récente avant la perte. Une panne de communication seule n’autorise aucune coupure.",
+        "title": "Communication et notifications Airzone",
+        "description": "Choisissez le transport et la stratégie de lecture. Les changements rechargent l’intégration sans modifier son identité. Laissez le service de notification mobile vide pour le désactiver. La récupération automatique exige un interrupteur qualifié et une sauvegarde récente des paramètres. Les erreurs de communication seules n’autorisent jamais une coupure.",
         "data": {
           "notification_service": "Service de notification mobile",
-          "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos"
+          "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos",
+          "read_mode": "Mode de lecture",
+          "transport_mode": "Protocole de communication",
+          "detailed_diagnostics": "Journalisation détaillée des trames (niveau debug)"
+        }
+      },
+      "transport": {
+        "title": "Basculement du protocole",
+        "description": "L’ancienne connexion est arrêtée. Configurez maintenant la passerelle pour {transport} (tcp : Modbus ; rtu_over_tcp : mode transparent None sur EW41B). Vérifiez la configuration, puis confirmez. Si vous abandonnez, restaurez d’abord l’ancien protocole de la passerelle, puis rechargez l’intégration. La récupération automatique sera désactivée.",
+        "data": {
+          "confirmed": "Je confirme que la passerelle utilise le nouveau protocole"
         }
       }
     },
     "error": {
-      "invalid_notification_service": "Indiquez un service notify.mobile_app_ valide ou laissez vide."
+      "invalid_notification_service": "Indiquez un service notify.mobile_app_ valide ou laissez vide.",
+      "invalid_communication": "Paramètre de communication invalide.",
+      "communication_change_blocked": "Commande en cours ou récupération non résolue. Réessayez lorsque le système est stable.",
+      "confirmation_required": "Confirmation explicite requise."
+    }
+  },
+  "selector": {
+    "read_mode": {
+      "options": {
+        "burst": "Burst — lecture groupée",
+        "unit": "Unitaire — registre par registre"
+      }
+    },
+    "transport_mode": {
+      "options": {
+        "tcp": "Modbus TCP",
+        "rtu_over_tcp": "Modbus RTU over TCP"
+      }
     }
   }
 }

@@ -110,3 +110,19 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await self.transport.read_burst(address, count)
         self.client.read_holding_registers.assert_not_awaited()
+
+    async def test_rtu_transport_and_opt_in_trace(self):
+        from pymodbus import FramerType
+        transport = ModbusTransport("127.0.0.1", gap=0,
+                                    transport_mode="rtu_over_tcp", detailed_diagnostics=True)
+        kwargs = self.factory.call_args.kwargs
+        self.assertEqual(kwargs["framer"], FramerType.RTU)
+        raw = bytes.fromhex("0103000900015408")
+        self.assertIs(kwargs["trace_packet"](True, raw), raw)
+        self.assertEqual(await transport.read(259), 220)
+        self.client.read_holding_registers.return_value = SimpleNamespace(
+            isError=lambda: True, exception_code=11)
+        with self.assertRaises(TransportError):
+            await transport.read(9)
+        self.assertEqual(transport.events["exception_0b"], 1)
+        self.assertEqual(transport.events["close_after_error"], 1)

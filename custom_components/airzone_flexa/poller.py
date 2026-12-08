@@ -156,14 +156,21 @@ class Poller:
             if (self.manager.suspended and not diagnostic) or self.samples.get(ZONE_PRESENCE, Sample(None, 0)).value is None:
                 return
             plan = [(SYSTEM_MODE, self.fast_interval)]
+            if self.system_bursts and self.read_mode == READ_UNIT:
+                # Match the native burst's register coverage and freshness.
+                plan = [(address + offset, interval)
+                        for address, (count, interval) in self.system_blocks.items()
+                        for offset in range(count)]
             for zone in self.present:
                 plan.extend((zone_address(zone, offset), interval)
                             for offset, interval in (
                                 (ZONE_STATE, self.fast_interval),
                                 (ZONE_TARGET, self.fast_interval),
                                 (ZONE_CURRENT, self.fast_interval),
-                                (ZONE_MIN, self.limits_interval),
-                                (ZONE_MAX, self.limits_interval)))
+                                (ZONE_MIN, self.fast_interval if self.system_bursts else self.limits_interval),
+                                (ZONE_MAX, self.fast_interval if self.system_bursts else self.limits_interval)))
+                if self.system_bursts and self.read_mode == READ_UNIT:
+                    plan.append((zone_address(zone, ZONE_MASTER), self.fast_interval))
             if self.read_mode == READ_BURST:
                 plan = ([(address, interval) for address, (_, interval)
                          in self.system_blocks.items()] if self.system_bursts

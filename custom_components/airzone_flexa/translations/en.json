@@ -10,7 +10,9 @@
           "device_id": "Modbus device ID",
           "zones": "Configured zones",
           "switch_id": "Power switch (optional)",
-          "confirmed_new": "I confirm this new installation and the physical controller/switch binding"
+          "confirmed_new": "I confirm this new installation and the physical controller/switch binding",
+          "read_mode": "Register reading mode",
+          "transport_mode": "Communication protocol"
         }
       },
       "reconfigure": {
@@ -325,16 +327,43 @@
   "options": {
     "step": {
       "init": {
-        "title": "Airzone notifications",
-        "description": "Optional: enter a Home Assistant notify.mobile_app_… service. Leave blank to disable notifications. Changing this option reloads the integration without changing its identity or journals. Automatic recovery is off by default. It requires a qualified switch and a complete fresh snapshot before the loss. Communication failure alone never authorizes a cut.",
+        "title": "Airzone communication and notifications",
+        "description": "Select the transport and read strategy. Changes reload the integration without changing its identity. Leave the mobile notification service blank to disable notifications. Automatic recovery requires a qualified switch and fresh settings snapshot. Communication failure alone never authorizes a cut.",
         "data": {
           "notification_service": "Mobile notification service",
-          "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos"
+          "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos",
+          "read_mode": "Register reading mode",
+          "transport_mode": "Communication protocol",
+          "detailed_diagnostics": "Detailed packet logging (debug level)"
+        }
+      },
+      "transport": {
+        "title": "Switch communication protocol",
+        "description": "The old connection is stopped. Now configure the gateway for {transport} (tcp: Modbus; rtu_over_tcp: transparent None on EW41B). Verify its settings before confirming. If abandoning the flow, first restore the gateway's previous protocol, then reload the integration. Automatic recovery will be disabled.",
+        "data": {
+          "confirmed": "I confirm that the gateway uses the new protocol"
         }
       }
     },
     "error": {
-      "invalid_notification_service": "Enter a valid notify.mobile_app_ service or leave blank."
+      "invalid_notification_service": "Enter a valid notify.mobile_app_ service or leave blank.",
+      "invalid_communication": "Invalid communication parameter.",
+      "communication_change_blocked": "Command in progress or unresolved recovery. Retry when the system is stable.",
+      "confirmation_required": "Explicit confirmation required."
+    }
+  },
+  "selector": {
+    "read_mode": {
+      "options": {
+        "burst": "Burst — grouped reads",
+        "unit": "Unit — one register at a time"
+      }
+    },
+    "transport_mode": {
+      "options": {
+        "tcp": "Modbus TCP",
+        "rtu_over_tcp": "Modbus RTU over TCP"
+      }
     }
   }
 }

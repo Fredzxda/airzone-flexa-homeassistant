@@ -6,5 +6,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
     runtime = entry.runtime_data
     return {"configuration": {"zones": list(runtime.config.zones),
                               "switch_configured": runtime.config.switch_id is not None,
-                              "read_mode": runtime.poller.read_mode},
+                              "read_mode": runtime.poller.read_mode,
+                              "transport_mode": runtime.config.transport_mode,
+                              "detailed_diagnostics": runtime.config.detailed_diagnostics},
+            "transport_session": dict(getattr(runtime.transport, "events", {})),
             "runtime": supervision(runtime)}

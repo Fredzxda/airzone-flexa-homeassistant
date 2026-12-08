@@ -6002,7 +6002,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConfigEntryNotReady):
             await async_setup_entry(self.hass, entry)
         entry.unique_id = self.controller_id
-        entry.data["read_mode"] = "unit"
+        entry.data["read_mode"] = "invalid"
         with self.assertRaises(ConfigEntryNotReady):
             await async_setup_entry(self.hass, entry)
         self.assertFalse(self.inventory(self.hass)._store("inventory").path.exists())

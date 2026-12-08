@@ -133,6 +133,25 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.server.requests), before)
         self.assertEqual(self.server.power_events, [])
 
+    async def test_native_options_unit_mode_preserves_entry(self):
+        entry = await self.enroll()
+        old = entry.runtime_data
+        registry = er.async_get(self.hass)
+        ids = {e.unique_id: e.entity_id for e in
+               er.async_entries_for_config_entry(registry, entry.entry_id)}
+        flow = await self.hass.config_entries.options.async_init(entry.entry_id)
+        self.assertEqual(flow["type"], "form")
+        result = await self.hass.config_entries.options.async_configure(flow["flow_id"], {
+            "read_mode": "unit", "transport_mode": "tcp",
+            "detailed_diagnostics": False, "notification_service": ""})
+        self.assertEqual(result["type"], "create_entry")
+        await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
+        self.assertTrue(old.closed)
+        self.assertEqual(entry.runtime_data.poller.read_mode, "unit")
+        self.assertEqual({e.unique_id: e.entity_id for e in
+                          er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
+        self.assertEqual(self.server.power_events, [])
+
     async def test_native_button_service_manual_repair_and_reload(self):
         entry = await self.enroll()
         runtime = entry.runtime_data

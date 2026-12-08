@@ -8,6 +8,12 @@ from .installation import endpoint_identity, validate_connection, authorize_new
 from .modbus_client import ModbusTransport
 from .runtime import RuntimeConfig
 from .verified_store import StorageError
+from .read_mode import (READ_MODES, READ_BURST, TRANSPORT_MODES, DEFAULT_TRANSPORT)
+
+
+def _choice(values, key):
+    return selector.SelectSelector(selector.SelectSelectorConfig(
+        options=list(values), translation_key=key, mode=selector.SelectSelectorMode.DROPDOWN))
 
 
 class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
@@ -26,6 +32,8 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
                 options=[str(z) for z in range(1, 7)], multiple=True)),
             vol.Optional("switch_id"): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="switch")),
+            vol.Optional("read_mode", default=READ_BURST): _choice(READ_MODES, "read_mode"),
+            vol.Optional("transport_mode", default=DEFAULT_TRANSPORT): _choice(TRANSPORT_MODES, "transport_mode"),
             vol.Required("confirmed_new", default=False): bool,
         }), errors=errors)
 
@@ -41,7 +49,9 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             zones = tuple(sorted(int(z) for z in user_input["zones"]))
             switch_id = user_input.get("switch_id") or None
             controller_id = endpoint_identity(host, port, device_id)
-            config = RuntimeConfig(controller_id, host, zones, switch_id, port, device_id)
+            config = RuntimeConfig(controller_id, host, zones, switch_id, port, device_id,
+                                   user_input.get("read_mode", READ_BURST),
+                                   user_input.get("transport_mode", DEFAULT_TRANSPORT))
         except (ValueError, KeyError, TypeError, AttributeError):
             return self._form(errors={"base": "invalid_configuration"})
         await self.async_set_unique_id(controller_id)
@@ -50,7 +60,8 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             state = self.hass.states.get(switch_id)
             if state is None or state.state != "on":
                 return self._form(errors={"switch_id": "switch_not_on"})
-        transport = ModbusTransport(host, port=port, device_id=device_id, gap=.2)
+        transport = ModbusTransport(host, port=port, device_id=device_id, gap=.2,
+                                    transport_mode=config.transport_mode)
         try:
             await validate_connection(transport, zones)
         except (TransportError, OSError, TimeoutError, ValueError):
@@ -64,7 +75,8 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
         return self.async_create_entry(title=f"Airzone Flexa ({host})", data={
             "controller_id": controller_id, "host": host, "port": port,
             "device_id": device_id, "zones": list(zones), "switch_id": switch_id,
-            "read_mode": "burst", "provision_token": token})
+            "read_mode": config.read_mode, "transport_mode": config.transport_mode,
+            "provision_token": token})
 
     async def async_step_reconfigure(self, user_input=None):
         """Only electrical binding may change; retain endpoint, zones and IDs."""
@@ -104,21 +116,64 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
 
 class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
+        from homeassistant.exceptions import HomeAssistantError
         from .supervision import valid_notification_service
+        entry = self.config_entry
         errors = {}
+        current = RuntimeConfig.from_entry(entry)
         if user_input is not None:
             service = user_input.get("notification_service", "").strip()
+            read_mode = user_input.get("read_mode", current.read_mode)
+            transport_mode = user_input.get("transport_mode", current.transport_mode)
+            detailed = user_input.get("detailed_diagnostics", current.detailed_diagnostics)
             if not valid_notification_service(service):
                 errors["notification_service"] = "invalid_notification_service"
+            elif read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES or type(detailed) is not bool:
+                errors["base"] = "invalid_communication"
             else:
-                return self.async_create_entry(title="", data={
-                    **self.config_entry.options, "notification_service": service,
-                    "automatic_absence_recovery": (
-                        self.config_entry.data.get("switch_id") is not None
-                        and user_input.get("automatic_absence_recovery") is True)})
-        fields = {vol.Required("notification_service", default=self.config_entry.options.get(
-            "notification_service", "")): str}
-        if self.config_entry.data.get("switch_id") is not None:
+                pending = {**entry.options, "notification_service": service,
+                           "read_mode": read_mode, "transport_mode": transport_mode,
+                           "detailed_diagnostics": detailed,
+                           "automatic_absence_recovery": (
+                               entry.data.get("switch_id") is not None
+                               and user_input.get("automatic_absence_recovery") is True)}
+                runtime = getattr(entry, "runtime_data", None)
+                try:
+                    if runtime is None:
+                        raise HomeAssistantError("Runtime unavailable")
+                    await runtime.async_prepare_communication_change()
+                except (HomeAssistantError, StorageError, ValueError):
+                    errors["base"] = "communication_change_blocked"
+                else:
+                    if transport_mode != current.transport_mode:
+                        self._pending_options = pending
+                        self._paused_runtime = runtime
+                        # Never carry automatic electrical recovery into an
+                        # unqualified physical protocol experiment.
+                        pending["automatic_absence_recovery"] = False
+                        return await self.async_step_transport()
+                    return self.async_create_entry(title="", data=pending)
+        fields = {
+            vol.Required("read_mode", default=current.read_mode): _choice(READ_MODES, "read_mode"),
+            vol.Required("transport_mode", default=current.transport_mode): _choice(TRANSPORT_MODES, "transport_mode"),
+            vol.Required("detailed_diagnostics", default=current.detailed_diagnostics): bool,
+            vol.Required("notification_service", default=entry.options.get("notification_service", "")): str}
+        if entry.data.get("switch_id") is not None:
             fields[vol.Required("automatic_absence_recovery",
-                default=self.config_entry.options.get("automatic_absence_recovery", False))] = bool
+                default=entry.options.get("automatic_absence_recovery", False))] = bool
         return self.async_show_form(step_id="init", data_schema=vol.Schema(fields), errors=errors)
+
+    async def async_step_transport(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            if user_input.get("confirmed") is not True:
+                errors["confirmed"] = "confirmation_required"
+            elif (getattr(self.config_entry, "runtime_data", None) is not self._paused_runtime
+                  or self._paused_runtime.closed
+                  or "startup" not in self._paused_runtime.manager.suspension_reasons):
+                errors["base"] = "communication_change_blocked"
+            else:
+                return self.async_create_entry(title="", data=self._pending_options)
+        return self.async_show_form(step_id="transport", data_schema=vol.Schema({
+            vol.Required("confirmed", default=False): bool}), errors=errors,
+            description_placeholders={"transport": self._pending_options["transport_mode"]})

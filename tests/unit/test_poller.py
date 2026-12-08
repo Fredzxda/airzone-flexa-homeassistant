@@ -105,3 +105,14 @@ class PollerTests(unittest.IsolatedAsyncioTestCase):
         await poller.step()
         self.assertEqual(poller.presence.records[6].loss_count, 1)
         self.assertIsNotNone(poller.presence.records[6].last_loss_duration)
+
+    async def test_native_unit_coverage_without_bursts(self):
+        transport = Transport()
+        poller = Poller(CommandManager(transport), (1, 6), system_bursts=True)
+        for _ in range(37):
+            await poller.step()
+        expected = set(range(25)) | {base + offset for base in (256, 1536)
+                                      for offset in (0, 1, 2, 3, 4, 10)}
+        self.assertEqual(set(transport.reads), expected)
+        self.assertEqual(len(transport.reads), len(expected))
+        self.assertEqual(set(poller.samples), expected)

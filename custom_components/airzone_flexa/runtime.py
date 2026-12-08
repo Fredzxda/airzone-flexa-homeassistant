@@ -27,7 +27,7 @@ from .power_switch import EntityPowerSwitch
 from .presence import PresenceTracker
 from .presence_lifecycle import PresenceLifecycle
 from .presence_store import create_presence_store
-from .read_mode import READ_BURST
+from .read_mode import READ_BURST, READ_MODES, DEFAULT_TRANSPORT, TRANSPORT_MODES
 from .repairs import RepairsBridge, TERMINAL
 from .statistics_store import StatisticsStore
 from .switch_health import SwitchHealth
@@ -45,6 +45,9 @@ class RuntimeConfig:
     switch_id: str | None = None
     port: int = 502
     device_id: int = 1
+    read_mode: str = READ_BURST
+    transport_mode: str = DEFAULT_TRANSPORT
+    detailed_diagnostics: bool = False
 
     def __post_init__(self):
         if (not isinstance(self.controller_id, str) or not self.controller_id.strip()
@@ -54,6 +57,9 @@ class RuntimeConfig:
                 or self.zones != tuple(sorted(set(self.zones)))
                 or type(self.port) is not int or not 1 <= self.port <= 65535
                 or type(self.device_id) is not int or not 1 <= self.device_id <= 247
+                or self.read_mode not in READ_MODES
+                or self.transport_mode not in TRANSPORT_MODES
+                or type(self.detailed_diagnostics) is not bool
                 or (self.switch_id is not None and (
                     not isinstance(self.switch_id, str)
                     or not self.switch_id.startswith("switch.") or len(self.switch_id) <= 7))):
@@ -67,10 +73,12 @@ class RuntimeConfig:
         zones = data["zones"]
         if not isinstance(zones, (tuple, list)):
             raise ValueError("Invalid configured zones")
-        if data.get("read_mode", READ_BURST) != READ_BURST:
-            raise ValueError("Ordinary runtime requires burst reads")
+        options = getattr(entry, "options", {})
         return cls(data["controller_id"], data["host"], tuple(zones),
-                   data.get("switch_id"), data.get("port", 502), data.get("device_id", 1))
+                   data.get("switch_id"), data.get("port", 502), data.get("device_id", 1),
+                   options.get("read_mode", data.get("read_mode", READ_BURST)),
+                   options.get("transport_mode", data.get("transport_mode", DEFAULT_TRANSPORT)),
+                   options.get("detailed_diagnostics", False))
 
 
 class AirzoneRuntime:
@@ -81,7 +89,9 @@ class AirzoneRuntime:
         if transport is None:
             from .modbus_client import ModbusTransport
             transport = ModbusTransport(config.host, port=config.port,
-                                        device_id=config.device_id, gap=.2)
+                                        device_id=config.device_id, gap=.2,
+                                        transport_mode=config.transport_mode,
+                                        detailed_diagnostics=config.detailed_diagnostics)
         self.hass = hass
         self.entry_id = entry_id
         self.config = config
@@ -120,7 +130,7 @@ class AirzoneRuntime:
             self.journals.incidents, inventory=self.inventory)
         self.automatic = AutomaticRecovery(self.startup)
         self.poller = Poller(self.manager, config.zones, presence_lifecycle=self.presence,
-                             read_mode=READ_BURST, switch_health=self.guard,
+                             read_mode=config.read_mode, switch_health=self.guard,
                              system_bursts=True)
         self.bridge = None
         self.task = None
@@ -327,6 +337,31 @@ class AirzoneRuntime:
         if result.status == "confirmed" and self.control_available:
             self.poller.samples[SYSTEM_CLOCK] = Sample(
                 result.value, asyncio.get_running_loop().time())
+
+    async def async_prepare_communication_change(self):
+        """Close admission and drain the existing client before an options reload.
+
+        A protocol handoff may wait for an operator to change the gateway.
+        Abandoning that form leaves this runtime paused; reload only after
+        restoring the gateway's original protocol.
+        """
+        if (self.closed or self.bridge is None or self.bridge.status not in TERMINAL
+                or self.startup.lock.locked()):
+            raise HomeAssistantError("Communication reconfiguration unavailable")
+        async with self.startup.lock:
+            if not await self._obligations_clear(allow_health=True):
+                raise HomeAssistantError("Unresolved recovery obligation")
+            marker = await self.journals.power.raw_marker()
+            if (marker is None or marker.get("incoherent", False)
+                    or self.closed or self.bridge.status not in TERMINAL
+                    or self.manager.suspension_reasons - {"health"}
+                    or self.manager.pending
+                    or self.maintenance_task is not None and not self.maintenance_task.done()):
+                raise HomeAssistantError("Controller or recovery state not stable")
+            self.manager.suspend(reason="startup")
+            await self.manager.drain()
+            self.transport.close()
+        self.publish_state()
 
     async def async_prepare_switch_reconfigure(self, switch_id):
         """Freeze old runtime before config-entry update; no journal mutation."""

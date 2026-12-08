@@ -1,43 +1,86 @@
 """Paced register transport using pymodbus 3.10+ API."""
 import asyncio
+import logging
+from collections import Counter
+
+from pymodbus import FramerType
 
 from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from .command_manager import TransportError
+from .read_mode import DEFAULT_TRANSPORT, TRANSPORT_MODES, TRANSPORT_RTU_TCP
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ModbusTransport:
     """Owned exclusively by the command manager."""
 
     def __init__(self, host: str, *, port=502, device_id=1,
-                 timeout=3.0, gap=0.2):
+                 timeout=3.0, gap=0.2, transport_mode=DEFAULT_TRANSPORT,
+                 detailed_diagnostics=False):
+        if transport_mode not in TRANSPORT_MODES or type(detailed_diagnostics) is not bool:
+            raise ValueError("Invalid transport configuration")
+        self.events = Counter()
+        self.transport_mode = transport_mode
+        extra = {}
+        if transport_mode == TRANSPORT_RTU_TCP:
+            extra["framer"] = FramerType.RTU
+        if detailed_diagnostics:
+            extra["trace_packet"] = self._trace_packet
         # The command manager is the only reconnect/retry owner. An
         # autonomous pymodbus reconnect can race the next paced request
         # after a physical power cut and leave an unowned TCP connection.
         self.client = AsyncModbusTcpClient(host, port=port, timeout=timeout,
-                                           retries=0, reconnect_delay=0)
+                                           retries=0, reconnect_delay=0, **extra)
         self.device_id = device_id
         self.timeout = timeout
         self.gap = gap
         self.next_request = 0.0
 
+    def _trace_packet(self, sending, data):
+        # Opt-in local debug logging; no packet bodies in downloadable diagnostics.
+        _LOGGER.debug("Modbus %s %s (%d bytes): %s", self.transport_mode,
+                      "TX" if sending else "RX", len(data), data[:512].hex(" "))
+        return data
+
     async def _request(self, method, address, **kwargs):
         loop = asyncio.get_running_loop()
         await asyncio.sleep(max(0, self.next_request - loop.time()))
+        stage = "connect"
         try:
             async with asyncio.timeout(self.timeout):
-                if not self.client.connected and not await self.client.connect():
-                    raise TransportError("Connection failed")
+                if not self.client.connected:
+                    self.events["connect_attempt"] += 1
+                    if not await self.client.connect():
+                        raise TransportError("Connection failed")
+                    self.events["connect_success"] += 1
+                stage = "request"
                 response = await method(address, device_id=self.device_id, **kwargs)
-                if response is None or response.isError():
+                if response is None:
+                    self.events["no_response"] += 1
+                    raise TransportError("No Modbus response")
+                if response.isError():
+                    code = getattr(response, "exception_code", None)
+                    key = f"exception_{code:02x}" if type(code) is int and 0 <= code <= 255 else "modbus_error_response"
+                    self.events[key] += 1
                     raise TransportError("Modbus error response")
                 return response
         except asyncio.CancelledError:
             self.client.close()
             raise
         except (ModbusException, OSError, TimeoutError, TransportError) as exc:
+            if stage == "connect":
+                self.events["connect_failure"] += 1
+            if isinstance(exc, TimeoutError):
+                self.events[f"{stage}_timeout"] += 1
+            elif isinstance(exc, OSError):
+                self.events[f"{stage}_socket_error"] += 1
+            elif isinstance(exc, ModbusException):
+                self.events["modbus_io_error"] += 1
             self.client.close()
+            self.events["close_after_error"] += 1
             raise TransportError(str(exc)) from exc
         finally:
             self.next_request = loop.time() + self.gap
@@ -57,7 +100,9 @@ class ModbusTransport:
     def _words(self, response, count):
         registers = getattr(response, "registers", None)
         if not isinstance(registers, (list, tuple)) or len(registers) != count or any(type(w) is not int or not 0 <= w <= 65535 for w in registers):
+            self.events["invalid_register_payload"] += 1
             self.client.close()
+            self.events["close_after_error"] += 1
             raise TransportError("Invalid register response")
         return tuple(registers)
 
