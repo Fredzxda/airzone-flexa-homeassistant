@@ -6293,8 +6293,25 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values["errors"], 0)
         self.assertEqual(values["success_rate"], 100)
         self.assertEqual(values["tacto_losses"], 0)
-        self.assertEqual(len(binary), 1)
-        self.assertTrue(binary[0].is_on)
+        from custom_components.airzone_flexa.binary_sensor import TactoPresence, ZoneFlag
+        from custom_components.airzone_flexa.sensor import ZoneRegister
+        self.assertEqual(len(binary), 4)
+        self.assertEqual(len(sensors), 9 + 1 + 24 + 6)
+        presence = next(entity for entity in binary if isinstance(entity, TactoPresence))
+        self.assertTrue(presence.is_on)
+        flags = {entity._attr_translation_key: entity for entity in binary
+                 if isinstance(entity, ZoneFlag)}
+        self.assertEqual({key: entity.is_on for key, entity in flags.items()},
+                         {"zone_enabled": True, "zone_night": False,
+                          "zone_schedules_disabled": True})
+        registers = {entity._attr_translation_key: entity for entity in sensors
+                     if isinstance(entity, ZoneRegister)}
+        self.assertEqual({key: entity.native_value for key, entity in registers.items()},
+                         {"zone_state_word": 0x806,
+                          "zone_master_word": bus.words.get(260, 0),
+                          "zone_minimum": 18.0, "zone_maximum": 30.0,
+                          "zone_target": 22.0, "zone_current": 23.4})
+        self.assertTrue(all(entity.available for entity in (*flags.values(), *registers.values())))
         report = await async_get_config_entry_diagnostics(self.hass, entry)
         encoded = json.dumps(report)
         for private in (self.controller_id, self.entry_id, "127.0.0.1", "secret"):
@@ -6302,9 +6319,15 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.reads, before)
         self.assertEqual(bus.writes, [])
         runtime.manager.suspend(reason="startup")
-        self.assertFalse(binary[0].available)
-        self.assertIsNone(binary[0].is_on)
+        for entity in binary:
+            self.assertFalse(entity.available)
+            self.assertIsNone(entity.is_on)
+        for entity in registers.values():
+            self.assertFalse(entity.available)
+            self.assertIsNone(entity.native_value)
         self.assertTrue(sensors[0].available)
+        self.assertEqual(bus.reads, before)
+        self.assertEqual(bus.writes, [])
 
     async def test_native_notification_transitions_deduplicated_and_failure_isolated(self):
         from custom_components.airzone_flexa.supervision import TransitionNotifications
