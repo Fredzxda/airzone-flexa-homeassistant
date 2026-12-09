@@ -743,7 +743,7 @@
     "error": {
       "invalid_notification_service": "Choisissez une destination mobile disponible ou Aucune notification.",
       "invalid_communication": "Paramètre de communication invalide.",
-      "communication_change_blocked": "Commande en cours ou récupération non résolue. Réessayez lorsque le système est stable.",
+      "communication_change_blocked": "Communication occupée ou récupération non résolue. Réessayez lorsque le système est stable. Vos choix restent affichés.",
       "confirmation_required": "Confirmation explicite requise.",
       "invalid_inter_operation_delay": "Saisissez un nombre entier entre 200 et 1 000 ms."
     }

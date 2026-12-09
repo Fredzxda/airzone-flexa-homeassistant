@@ -743,7 +743,7 @@
     "error": {
       "invalid_notification_service": "Choose an available mobile destination or No notifications.",
       "invalid_communication": "Invalid communication parameter.",
-      "communication_change_blocked": "Command in progress or unresolved recovery. Retry when the system is stable.",
+      "communication_change_blocked": "Communication busy or unresolved recovery. Retry when the system is stable. Your selections are retained.",
       "confirmation_required": "Explicit confirmation required.",
       "invalid_inter_operation_delay": "Enter an integer between 200 and 1000 ms."
     }

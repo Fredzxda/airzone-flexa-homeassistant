@@ -141,10 +141,28 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
                er.async_entries_for_config_entry(registry, entry.entry_id)}
         flow = await self.hass.config_entries.options.async_init(entry.entry_id)
         self.assertEqual(flow["type"], "form")
-        result = await self.hass.config_entries.options.async_configure(flow["flow_id"], {
+        requested = {
             "read_mode": "unit", "transport_mode": "tcp",
             "detailed_diagnostics": False, "notification_service": "none",
-            "inter_operation_delay_ms": 500.0})
+            "inter_operation_delay_ms": 500.0}
+        # A real recovery obligation must still block; preserve every selection.
+        with patch.object(old, "_obligations_clear", return_value=False):
+            blocked = await self.hass.config_entries.options.async_configure(
+                flow["flow_id"], requested)
+        self.assertEqual(blocked["type"], "form")
+        self.assertEqual(blocked["errors"]["base"], "communication_change_blocked")
+        self.assertNotIn("startup", old.manager.suspension_reasons)
+        for key in blocked["data_schema"].schema:
+            if key.schema in requested:
+                self.assertEqual(key.description["suggested_value"], requested[key.schema])
+        # A routine poll lock is transient. A first submission must wait for
+        # its release rather than return the recovery-blocked error.
+        async with old.poller.lock:
+            submit = asyncio.create_task(self.hass.config_entries.options.async_configure(
+                flow["flow_id"], requested))
+            await asyncio.sleep(.1)
+            self.assertFalse(submit.done())
+        result = await submit
         self.assertEqual(result["type"], "create_entry")
         await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
         self.assertTrue(old.closed)

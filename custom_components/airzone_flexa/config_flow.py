@@ -198,7 +198,10 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
         if entry.data.get("switch_id") is not None:
             fields[vol.Required("automatic_absence_recovery",
                 default=entry.options.get("automatic_absence_recovery", False))] = bool
-        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields), errors=errors)
+        schema = vol.Schema(fields)
+        if user_input is not None:
+            schema = self.add_suggested_values_to_schema(schema, user_input)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
 
     async def async_step_transport(self, user_input=None):
         errors = {}

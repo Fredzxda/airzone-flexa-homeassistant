@@ -1,6 +1,7 @@
 """Single config-entry owner of transport, persistence and recovery lifecycle."""
 import asyncio
 import logging
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -355,10 +356,21 @@ class AirzoneRuntime:
         Abandoning that form leaves this runtime paused; reload only after
         restoring the gateway's original protocol.
         """
-        if (self.closed or self.bridge is None or self.bridge.status not in TERMINAL
-                or self.startup.lock.locked()):
+        if self.closed or self.bridge is None or self.bridge.status not in TERMINAL:
             raise HomeAssistantError("Communication reconfiguration unavailable")
-        async with self.startup.lock:
+        # A routine poll or electrical qualification can hold these locks.
+        # Wait for the poll to finish instead of rejecting an otherwise safe
+        # options change. Do not cancel a transaction or bypass durable checks.
+        async with AsyncExitStack() as locks:
+            try:
+                async with asyncio.timeout(self.poller.read_timeout + 2):
+                    await locks.enter_async_context(self.startup.lock)
+                    await locks.enter_async_context(self.poller.lock)
+            except TimeoutError as err:
+                raise HomeAssistantError("Controller busy; retry configuration") from err
+            if (self.closed or self.bridge.status not in TERMINAL
+                    or self.maintenance_task is not None and not self.maintenance_task.done()):
+                raise HomeAssistantError("Communication reconfiguration unavailable")
             if not await self._obligations_clear(allow_health=True):
                 raise HomeAssistantError("Unresolved recovery obligation")
             marker = await self.journals.power.raw_marker()

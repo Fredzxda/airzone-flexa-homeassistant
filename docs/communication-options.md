@@ -61,3 +61,13 @@ After the four transport/read-mode comparisons, use RTU over TCP/burst,
 keep the gateway serial gap at 10 ms and compare 200, 500 and 1000 ms
 inter-operation delay, independently from changes to the gateway gap.
 Physical acceptance remains pending.
+
+## Configuration retry usability (0.1.4 candidate)
+
+The options guard waits for the current ordinary poll to finish, with a
+bounded lock acquisition. The startup and polling locks prevent a new
+scheduler read racing the final admission check. Durable obligations,
+active commands and maintenance still block a change; no pending
+operation is canceled to make a configuration change succeed.
+Rejected options retain submitted values using HA suggested values.
+The two-step physical protocol confirmation is unchanged.
