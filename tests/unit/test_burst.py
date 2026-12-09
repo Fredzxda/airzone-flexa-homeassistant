@@ -49,6 +49,32 @@ class BurstTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(poller.snapshot()[259].value)
         self.assertIsNone(poller.snapshot()[266].value)
 
+    async def test_quick_retry_is_bounded_and_keeps_confirmed_timestamp(self):
+        bus = Bus()
+        manager = CommandManager(bus)
+        poller = Poller(manager, (1,), read_mode=DEFAULT_READ_MODE)
+        for _ in range(3):
+            await poller.step()
+        confirmed = poller.last_good[259]
+        bus.fail = True
+        poller.due[256] = 0
+        await poller.step()
+        self.assertEqual(poller.last_good[259], confirmed)
+        self.assertIsNone(poller.samples[259].value)
+        self.assertAlmostEqual(poller.due[256] - poller.samples[259].timestamp, 2)
+        self.assertIn(256, poller.quick_retry)
+        poller.due[256] = 0
+        await poller.step()
+        self.assertEqual(poller.last_good[259], confirmed)
+        self.assertNotIn(256, poller.quick_retry)
+        self.assertAlmostEqual(poller.due[256] - poller.samples[259].timestamp, 30)
+        self.assertEqual(manager.statistics.snapshot()["operations"]["read_burst.error"], 2)
+        bus.fail = False
+        poller.due[256] = 0
+        await poller.step()
+        self.assertGreater(poller.last_good[259].timestamp, confirmed.timestamp)
+        self.assertEqual(manager.statistics.snapshot()["operations"]["read_burst.success"], 2)
+
     async def test_suspension_blocks_burst(self):
         bus = Bus()
         manager = CommandManager(bus)

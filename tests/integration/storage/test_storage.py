@@ -6147,14 +6147,20 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         from custom_components.airzone_flexa.poller import Sample
         from homeassistant.exceptions import HomeAssistantError
         runtime, bus, climate, mode = await self.native_climate_fixture()
-        runtime.poller.samples[259] = Sample(220, asyncio.get_running_loop().time() - 1000)
-        self.assertFalse(climate.available)
-        self.assertIsNone(climate.native_target_temperature)
+        now = asyncio.get_running_loop().time()
+        runtime.poller.samples[259] = Sample(None, now)
+        self.assertTrue(climate.available)
+        self.assertEqual(climate.native_target_temperature, 22.0)
+        self.assertTrue(climate.extra_state_attributes["data_stale"])
+        self.assertFalse(climate.extra_state_attributes["control_ready"])
         with self.assertRaises(HomeAssistantError):
             await climate.async_set_temperature(temperature=23)
         self.assertEqual(bus.writes, [])
-        runtime.poller.samples[259] = Sample(220, asyncio.get_running_loop().time())
-        runtime.poller.samples[9] = Sample(0, asyncio.get_running_loop().time())
+        runtime.poller.last_good[259] = Sample(220, now - 1000)
+        self.assertFalse(climate.available)
+        self.assertIsNone(climate.native_target_temperature)
+        runtime.poller._record(259, 220, now)
+        runtime.poller._record(9, 0, now)
         self.assertFalse(climate.available)
         with self.assertRaises(HomeAssistantError):
             await climate.async_turn_off()

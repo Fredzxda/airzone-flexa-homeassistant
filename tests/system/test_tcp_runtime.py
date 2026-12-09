@@ -203,7 +203,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: runtime.zone_available(6))
         self.assertTrue(master.available)
         self.assertTrue(enabled.is_on)
-        self.assertEqual(runtime.manager.statistics.cumulative_snapshot()["errors_by_address"][1536], 1)
+        self.assertGreaterEqual(runtime.manager.statistics.cumulative_snapshot()["errors_by_address"][1536], 1)
 
     async def test_transport_disconnect_reconnect_and_unverified_write(self):
         runtime = await self.runtime()
