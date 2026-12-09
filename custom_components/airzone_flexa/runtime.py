@@ -17,7 +17,7 @@ from .durable_startup import DurableStartup
 from .journal_inventory import JournalInventory
 from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
-from .poller import Poller, Sample
+from .poller import Poller
 from .registers import (SYSTEM_MODE, SYSTEM_CLOCK, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
                         ZONE_CURRENT, ZONE_MIN, ZONE_MAX, MODE_MASK,
                         zone_address, presence_mask)
@@ -151,6 +151,10 @@ class AirzoneRuntime:
         self.remove_shutdown_job = None
         self.listeners = set()
         self.last_publication = None
+        self.availability_at = None
+        self.availability_elapsed = 0.0
+        self.availability_seconds = {z: 0.0 for z in config.zones}
+        self.availability_previous = {}
         self.maintenance_task = None
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
@@ -176,6 +180,29 @@ class AirzoneRuntime:
             return None
         return sample.value
 
+    def display_sample(self, address):
+        """Bounded last confirmed value for UI only; never refresh its timestamp."""
+        if not self.control_available:
+            return None
+        sample = self.poller.last_good.get(address)
+        if sample is None:
+            return None
+        interval = self.poller.health_interval if address == ZONE_PRESENCE else self.poller.fast_interval
+        if 21 <= address <= 24:
+            interval = self.poller.limits_interval
+        if not 0 <= asyncio.get_running_loop().time() - sample.timestamp <= 2 * interval:
+            return None
+        if address != ZONE_PRESENCE and self.display_sample(ZONE_PRESENCE) is None:
+            return None
+        return sample.value
+
+    def zone_display_available(self, zone):
+        presence = self.display_sample(ZONE_PRESENCE)
+        if zone not in self.config.zones or presence is None or not presence & presence_mask((zone,)):
+            return False
+        return all(self.display_sample(zone_address(zone, offset)) is not None for offset in
+                   (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX))
+
     def zone_available(self, zone):
         presence = self.sample(ZONE_PRESENCE)
         if zone not in self.config.zones or presence is None or not presence & presence_mask((zone,)):
@@ -190,7 +217,20 @@ class AirzoneRuntime:
     def publish_state(self):
         # Deduplicate scheduler ticks and include freshness/suspension changes.
         self.notifications.observe(self)
-        signature = (self.control_available, self.maintenance_available, tuple(sorted(
+        now = asyncio.get_running_loop().time()
+        displayed = {z: self.zone_display_available(z) for z in self.config.zones}
+        if self.availability_at is not None:
+            elapsed = max(0, now - self.availability_at)
+            self.availability_elapsed += elapsed
+            for zone, was_available in self.availability_previous.items():
+                if was_available:
+                    self.availability_seconds[zone] += elapsed
+        self.availability_at = now
+        self.availability_previous = displayed
+        signature = (self.control_available, self.maintenance_available,
+            tuple(sorted(displayed.items())),
+            tuple(sorted((address, self.display_sample(address)) for address in self.poller.last_good)),
+            tuple(sorted(
             (address, self.sample(address)) for address in self.poller.samples)),
             self.bridge.status if self.bridge else self.automatic.status,
             self.automatic.retries, self.poller.health.state,
@@ -218,7 +258,7 @@ class AirzoneRuntime:
                 self.poller.due[SYSTEM_MODE if zone is None else zone_address(zone, ZONE_STATE)] = 0
             raise HomeAssistantError(f"Airzone command not confirmed: {result.status}")
         # Result is a verified readback, not an optimistic requested value.
-        self.poller.samples[address] = Sample(result.value, asyncio.get_running_loop().time())
+        self.poller._record(address, result.value, asyncio.get_running_loop().time())
         self.publish_state()
         return result.value
 
@@ -346,8 +386,7 @@ class AirzoneRuntime:
         result = await self.manager.synchronize_clock(self.local_now)
         self.clock_sync.record(now, confirmed=result.status == "confirmed")
         if result.status == "confirmed" and self.control_available:
-            self.poller.samples[SYSTEM_CLOCK] = Sample(
-                result.value, asyncio.get_running_loop().time())
+            self.poller._record(SYSTEM_CLOCK, result.value, asyncio.get_running_loop().time())
 
     async def async_prepare_communication_change(self):
         """Close admission and drain the existing client before an options reload.

@@ -22,14 +22,18 @@ class AirzoneSystemMode(AirzoneEntity, SelectEntity):
 
     @property
     def current_option(self):
-        word = self.runtime.sample(SYSTEM_MODE)
+        word = self.runtime.display_sample(SYSTEM_MODE)
         return None if word is None else READ_MODES.get(word & MODE_MASK)
 
     @property
     def available(self):
         return self.runtime.control_available and self.current_option is not None
 
+    @property
+    def extra_state_attributes(self):
+        return {"data_stale": self.available and self.runtime.sample(SYSTEM_MODE) is None}
+
     async def async_select_option(self, option):
-        if option not in MODES or not self.available:
+        if option not in MODES or not self.available or self.runtime.sample(SYSTEM_MODE) is None:
             raise HomeAssistantError("Airzone system mode unavailable or unsupported")
         await self.runtime.command(SYSTEM_MODE, value=MODES[option], mask=MODE_MASK)

@@ -30,9 +30,14 @@ def supervision(runtime):
             "qualified": guard.can_restart(runtime.power.clock()),
         },
         "zones": {str(zone): {
-            **asdict(record), "available": runtime.zone_available(zone),
+            **asdict(record), "available": runtime.zone_display_available(zone),
+            "control_ready": runtime.zone_available(zone),
+            "display_available_seconds": round(runtime.availability_seconds[zone], 3),
+            "display_availability_rate": (None if not runtime.availability_elapsed else
+                runtime.availability_seconds[zone] / runtime.availability_elapsed),
             "events": [asdict(event) for event in tracker.events[zone]],
         } for zone, record in tracker.records.items()},
+        "display_observation_seconds": round(runtime.availability_elapsed, 3),
         "statistics": {
             "session": runtime.manager.statistics.snapshot(),
             "cumulative": runtime.manager.statistics.cumulative_snapshot(),

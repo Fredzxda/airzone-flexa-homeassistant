@@ -43,6 +43,19 @@ class PollerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(poller.snapshot()[9].value)
         self.assertNotIn(259, poller.snapshot())
         self.assertEqual(poller.health.state, "communication_lost")
+        # Display retains only previous successes, with original timestamps.
+        self.assertEqual(poller.last_good[259].value, 220)
+        self.assertEqual(poller.last_good[9].value, 33)
+        self.assertLessEqual(poller.next_health - poller.samples[9].timestamp, 2)
+        transport.presence = 1
+        poller.next_health = 0
+        await poller.step()
+        self.assertNotIn(1539, poller.last_good)
+        self.assertEqual(poller.last_good[9].value, 1)
+        manager = poller.manager
+        manager.suspend()
+        await poller.step()
+        self.assertEqual(poller.last_good, {})
 
     async def test_manual_maintenance_no_reads(self):
         transport = Transport()

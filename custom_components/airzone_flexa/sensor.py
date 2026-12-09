@@ -90,11 +90,15 @@ class SystemRegister(AirzoneEntity, SensorEntity):
 
     @property
     def available(self):
-        return self.runtime.sample(self.address) is not None
+        return self.runtime.display_sample(self.address) is not None
 
     @property
     def native_value(self):
-        return self.runtime.sample(self.address)
+        return self.runtime.display_sample(self.address)
+
+    @property
+    def extra_state_attributes(self):
+        return {"data_stale": self.available and self.runtime.sample(self.address) is None}
 
 
 # Only documented offsets already included in the scheduled zone burst.
@@ -124,9 +128,9 @@ class ZoneRegister(AirzoneEntity, SensorEntity):
 
     @property
     def native_value(self):
-        if not self.runtime.zone_available(self.zone):
+        if not self.runtime.zone_display_available(self.zone):
             return None
-        word = self.runtime.sample(self.address)
+        word = self.runtime.display_sample(self.address)
         if word is None:
             return None
         return decode_temperature(word) if self.temperature else word
@@ -134,3 +138,8 @@ class ZoneRegister(AirzoneEntity, SensorEntity):
     @property
     def available(self):
         return self.native_value is not None
+
+    @property
+    def extra_state_attributes(self):
+        return {"data_stale": self.available and (not self.runtime.zone_available(self.zone)
+                                                  or self.runtime.sample(self.address) is None)}

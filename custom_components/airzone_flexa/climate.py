@@ -32,7 +32,7 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
         self._attr_name = f"Zone {zone}"
 
     def _word(self, offset):
-        return self.runtime.sample(zone_address(self.zone, offset))
+        return self.runtime.display_sample(zone_address(self.zone, offset))
 
     def _temperature(self, offset):
         word = self._word(offset)
@@ -40,9 +40,14 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
 
     @property
     def available(self):
-        if not self.runtime.zone_available(self.zone):
+        if not self.runtime.zone_display_available(self.zone):
             return False
         return self.min_temp <= self.max_temp
+
+    @property
+    def extra_state_attributes(self):
+        return {"data_stale": self.available and not self.runtime.zone_available(self.zone),
+                "control_ready": self.runtime.zone_available(self.zone)}
 
     @property
     def hvac_mode(self):
@@ -97,13 +102,15 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
             mask=NIGHT_MASK, zone=self.zone)
 
     async def async_set_temperature(self, **kwargs):
-        if not self.available or ATTR_TEMPERATURE not in kwargs:
+        if not self.runtime.zone_available(self.zone) or ATTR_TEMPERATURE not in kwargs:
             raise HomeAssistantError("Airzone temperature or zone unavailable")
         try:
             requested = Decimal(str(kwargs[ATTR_TEMPERATURE]))
             if not requested.is_finite() or requested % Decimal(".5"):
                 raise ValueError
-            if not Decimal(str(self.min_temp)) <= requested <= Decimal(str(self.max_temp)):
+            minimum = decode_temperature(self.runtime.sample(zone_address(self.zone, ZONE_MIN)))
+            maximum = decode_temperature(self.runtime.sample(zone_address(self.zone, ZONE_MAX)))
+            if not Decimal(str(minimum)) <= requested <= Decimal(str(maximum)):
                 raise ValueError
             raw = int(requested * 10) & 0xffff
         except (InvalidOperation, ValueError, TypeError) as err:

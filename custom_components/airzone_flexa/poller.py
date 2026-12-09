@@ -51,6 +51,10 @@ class Poller:
         if self.presence.zones != self.zones:
             raise ValueError("Presence lifecycle zones mismatch")
         self.samples = {}
+        # Display only: never consumed by health, presence or command admission.
+        self.last_good = {}
+        self.quick_retry = set()
+        self.probe_retried = False
         self.due = {}
         self.next_health = 0
         self.present = ()
@@ -64,14 +68,28 @@ class Poller:
                                             diagnostic=self.diagnostic_mode)
         now = asyncio.get_running_loop().time()
         value = result.value if result.status == "confirmed" else None
-        self.samples[address] = Sample(value, now)
+        self._record(address, value, now)
         return result, now
 
-    def _invalidate_zone(self, zone):
+    def _record(self, address, value, now):
+        sample = Sample(value, now)
+        self.samples[address] = sample
+        if value is not None:
+            self.last_good[address] = sample
+
+    def _clear_display(self):
+        self.last_good.clear()
+        self.quick_retry.clear()
+        self.probe_retried = False
+
+    def _invalidate_zone(self, zone, *, confirmed_absence=False):
         for offset in (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX, ZONE_MASTER):
             address = zone_address(zone, offset)
             self.samples.pop(address, None)
             self.due.pop(address, None)
+            if confirmed_absence:
+                self.last_good.pop(address, None)
+                self.quick_retry.discard(address)
 
     def _sync_maintenance(self):
         epoch = self.manager.maintenance_epoch
@@ -79,6 +97,7 @@ class Poller:
         if active or epoch != self.maintenance_epoch:
             self.maintenance_epoch = epoch
             self.presence.observe(None, maintenance=True)
+            self._clear_display()
             self.samples.clear()
             self.due.clear()
             self.present = ()
@@ -109,6 +128,7 @@ class Poller:
             diagnostic = self.manager.diagnostic_reads_allowed
             if diagnostic != self.diagnostic_mode:
                 self.diagnostic_mode = diagnostic
+                self._clear_display()
                 self.samples.clear()
                 self.due.clear()
                 self.present = ()
@@ -116,6 +136,7 @@ class Poller:
             if self.manager.suspension_reasons - {"health"} and not diagnostic:
                 if self.switch_health is not None:
                     self.switch_health.invalidate(loop.time())
+                self._clear_display()
                 self.samples.clear()
                 self.present = ()
                 self.next_health = 0
@@ -124,7 +145,15 @@ class Poller:
                 return
             if now >= self.next_health:
                 result, now = await self._read(ZONE_PRESENCE, probe=True)
-                self.next_health = now + self.health_interval
+                # One expedited retry for an isolated missing response, not
+                # for a confirmed absence or a suspended/diagnostic read.
+                if (result.status == "expired" and not self.probe_retried
+                        and not diagnostic and not self.manager.suspended):
+                    self.next_health = now + min(2, self.health_interval)
+                    self.probe_retried = True
+                else:
+                    self.next_health = now + self.health_interval
+                    self.probe_retried = False
                 if self._sync_maintenance() or diagnostic != self.manager.diagnostic_reads_allowed:
                     self.samples.clear()
                     self.present = ()
@@ -132,6 +161,7 @@ class Poller:
                     return
                 if result.status not in ("confirmed", "expired"):
                     self.presence.observe(None)
+                    self._clear_display()
                     self.samples.clear()
                     self.present = ()
                     return
@@ -144,12 +174,16 @@ class Poller:
                 self.present = tuple(z for z in present_zones(word or 0) if z in self.zones)
                 for zone in self.zones:
                     if zone not in self.present:
-                        self._invalidate_zone(zone)
+                        self._invalidate_zone(zone, confirmed_absence=word is not None)
                 if word is None or (self.manager.suspended and not diagnostic):
                     for address in range(25) if self.system_bursts else (SYSTEM_MODE,):
                         if address != ZONE_PRESENCE:
                             self.samples.pop(address, None)
+                            self.due.pop(address, None)
+                    # Burst keys are 0, 10 and 21; all must become due again.
+                    # A 15-minute register must not stay missing until its old deadline.
                 if self.manager.suspended and not diagnostic:
+                    self._clear_display()
                     for zone in self.zones:
                         self._invalidate_zone(zone)
                 return
@@ -192,16 +226,22 @@ class Poller:
                     offsets = (range(count) if address in self.system_blocks else
                                (ZONE_STATE, ZONE_TARGET, ZONE_CURRENT, ZONE_MIN, ZONE_MAX, ZONE_MASTER))
                     for offset in offsets:
-                        self.samples[address + offset] = Sample(
-                            words[offset] if words is not None else None, finished)
+                        self._record(address + offset,
+                                     words[offset] if words is not None else None, finished)
                 else:
-                    _, finished = await self._read(address)
+                    result, finished = await self._read(address)
                 if self._sync_maintenance() or diagnostic != self.manager.diagnostic_reads_allowed:
                     self.samples.clear()
                     self.present = ()
                     self.next_health = 0
                 else:
-                    self.due[address] = finished + interval
+                    if (result.status == "expired" and address not in self.quick_retry
+                            and not diagnostic and not self.manager.suspended):
+                        self.quick_retry.add(address)
+                        self.due[address] = finished + min(2, interval)
+                    else:
+                        self.quick_retry.discard(address)
+                        self.due[address] = finished + interval
 
     def snapshot(self):
         return dict(self.samples)

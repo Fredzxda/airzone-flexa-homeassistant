@@ -184,8 +184,14 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.server.reject_bursts.add(1536)
         runtime.poller.due[1536] = 0
         await self.until(lambda: not runtime.zone_available(6))
-        self.assertFalse(master.available)
-        self.assertIsNone(master.native_value)
+        self.assertTrue(master.available)
+        self.assertEqual(master.native_value, 0)
+        self.assertTrue(master.extra_state_attributes["data_stale"])
+        entity = AirzoneZone(runtime, 6)
+        self.assertTrue(entity.available)
+        self.assertTrue(entity.extra_state_attributes["data_stale"])
+        with self.assertRaises(HomeAssistantError):
+            await entity.async_turn_on()
         self.assertFalse(enabled.available)
         self.assertIsNone(enabled.is_on)
         self.assertIsNone(runtime.sample(1540))
@@ -206,9 +212,21 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         runtime.poller.next_health = 0
         await self.until(lambda: not runtime.zone_available(1))
         self.assertEqual(runtime.poller.health.state, "communication_lost")
+        entity = AirzoneZone(runtime, 1)
+        self.assertTrue(entity.available)
+        self.assertTrue(entity.extra_state_attributes["data_stale"])
+        self.assertFalse(runtime.maintenance_available)
+        self.assertIn(21, runtime.poller.last_good)
+        self.assertNotIn(21, runtime.poller.due)
+        old_sample = runtime.poller.last_good[259]
+        # An expired display value cannot be renewed by a failed probe.
+        runtime.poller.last_good[259] = replace(old_sample, timestamp=old_sample.timestamp - 61)
+        self.assertFalse(entity.available)
         self.server.online = True
         runtime.poller.next_health = 0
         await self.ready(runtime)
+        self.assertTrue(entity.available)
+        self.assertFalse(entity.extra_state_attributes["data_stale"])
         # Readback differs even though the simulator acknowledges FC06.
         self.server.ignore_writes.add(259)
         old = self.server.words[259]

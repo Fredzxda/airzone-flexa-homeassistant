@@ -71,3 +71,28 @@ active commands and maintenance still block a change; no pending
 operation is canceled to make a configuration change succeed.
 Rejected options retain submitted values using HA suggested values.
 The two-step physical protocol confirmation is unchanged.
+
+## Display continuity and bounded polling retries (0.1.5 candidate)
+
+The last confirmed values are held in a separate volatile display cache.
+Climate, global mode and register displays can survive a transient read
+failure, bounded by the existing freshness limits (30 s for presence,
+60 s for normal registers, 1800 s for slow system registers). A failed
+read never refreshes a confirmed timestamp. Real absence clears the
+affected zone immediately. Maintenance, health suspension and diagnostic
+mode transitions invalidate display evidence. Strict samples, Tacto
+presence entities, zone flags, electrical qualification, command
+admission, temperature limits and recovery use the original strict
+observations, not the display cache. Displayed climate states expose
+data_stale and control_ready; register and mode displays expose data_stale.
+Commands can still be refused while the UI shows last confirmed values.
+
+Ordinary failed polls receive at most one expedited retry (2 s target
+delay, subject to the serialized scheduler) before normal scheduling
+resumes. A failed presence probe also receives one expedited retry while
+not suspended; real absence does not accelerate the health cadence.
+Invalidated system registers are due again immediately after contact
+returns. No PyModbus autonomous retries or concurrent clients.
+Wire-operation statistics count every physical attempt, including retry
+failures. Diagnostic zone display availability measures time-weighted
+session availability independently from strict control readiness.
