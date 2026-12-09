@@ -41,3 +41,23 @@ and confirm. Inspect received RTU CRC, lengths and responses; compare equal
 register coverage and time windows. If the flow is abandoned or HA restarts
 mid-handoff, restore the gateway to the protocol saved in the entry before
 reloading. Do not cut Flexa power or start an additional Modbus client.
+
+## Configurable inter-operation delay (0.1.3 candidate)
+
+The options form exposes a minimum pause of 200–1000 ms after completion
+of each Modbus exchange (including failure); default remains 200 ms.
+Both TCP and RTU over TCP use the same transport pacing, for reads,
+writes and readbacks. The 3 s I/O timeout and recovery procedures remain
+unchanged. Ordinary polling command budgets add only the extra spacing
+above 200 ms so the new delay does not consume the previous I/O budget.
+Health interval, polling cadence, cache freshness and write/recovery
+deadlines are unchanged. Long gaps may slow unit polling and delay
+commands. No automatic adjustment, electrical action or protocol
+fallback. Options changes use the existing guarded reload; diagnostics
+expose the effective value. Existing configuration and journal identity
+are preserved.
+
+After the four transport/read-mode comparisons, use RTU over TCP/burst,
+keep the gateway serial gap at 10 ms and compare 200, 500 and 1000 ms
+inter-operation delay, independently from changes to the gateway gap.
+Physical acceptance remains pending.

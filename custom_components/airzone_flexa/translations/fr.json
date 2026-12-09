@@ -725,7 +725,11 @@
           "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos",
           "read_mode": "Mode de lecture",
           "transport_mode": "Protocole de communication",
-          "detailed_diagnostics": "Journalisation détaillée des trames (niveau debug)"
+          "detailed_diagnostics": "Journalisation détaillée des trames (niveau debug)",
+          "inter_operation_delay_ms": "Délai inter-opérations Modbus"
+        },
+        "data_description": {
+          "inter_operation_delay_ms": "Pause minimale après la fin de chaque échange Modbus, y compris en cas d’erreur (200 à 1 000 ms ; défaut : 200 ms). Un délai élevé peut ralentir la lecture unitaire."
         }
       },
       "transport": {
@@ -740,7 +744,8 @@
       "invalid_notification_service": "Choisissez une destination mobile disponible ou Aucune notification.",
       "invalid_communication": "Paramètre de communication invalide.",
       "communication_change_blocked": "Commande en cours ou récupération non résolue. Réessayez lorsque le système est stable.",
-      "confirmation_required": "Confirmation explicite requise."
+      "confirmation_required": "Confirmation explicite requise.",
+      "invalid_inter_operation_delay": "Saisissez un nombre entier entre 200 et 1 000 ms."
     }
   },
   "selector": {

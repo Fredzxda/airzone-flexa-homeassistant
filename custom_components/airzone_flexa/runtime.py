@@ -27,7 +27,8 @@ from .power_switch import EntityPowerSwitch
 from .presence import PresenceTracker
 from .presence_lifecycle import PresenceLifecycle
 from .presence_store import create_presence_store
-from .read_mode import READ_BURST, READ_MODES, DEFAULT_TRANSPORT, TRANSPORT_MODES
+from .read_mode import (READ_BURST, READ_MODES, DEFAULT_TRANSPORT, TRANSPORT_MODES,
+                        DEFAULT_GAP_MS, normalize_gap_ms)
 from .repairs import RepairsBridge, TERMINAL
 from .statistics_store import StatisticsStore
 from .switch_health import SwitchHealth
@@ -48,8 +49,12 @@ class RuntimeConfig:
     read_mode: str = READ_BURST
     transport_mode: str = DEFAULT_TRANSPORT
     detailed_diagnostics: bool = False
+    inter_operation_delay_ms: int = DEFAULT_GAP_MS
 
     def __post_init__(self):
+        if (type(self.inter_operation_delay_ms) is not int
+                or normalize_gap_ms(self.inter_operation_delay_ms) != self.inter_operation_delay_ms):
+            raise ValueError("Invalid Modbus inter-operation delay")
         if (not isinstance(self.controller_id, str) or not self.controller_id.strip()
                 or not isinstance(self.host, str) or not self.host.strip()
                 or not isinstance(self.zones, tuple) or not self.zones
@@ -78,7 +83,8 @@ class RuntimeConfig:
                    data.get("switch_id"), data.get("port", 502), data.get("device_id", 1),
                    options.get("read_mode", data.get("read_mode", READ_BURST)),
                    options.get("transport_mode", data.get("transport_mode", DEFAULT_TRANSPORT)),
-                   options.get("detailed_diagnostics", False))
+                   options.get("detailed_diagnostics", False),
+                   normalize_gap_ms(options.get("inter_operation_delay_ms", DEFAULT_GAP_MS)))
 
 
 class AirzoneRuntime:
@@ -89,7 +95,8 @@ class AirzoneRuntime:
         if transport is None:
             from .modbus_client import ModbusTransport
             transport = ModbusTransport(config.host, port=config.port,
-                                        device_id=config.device_id, gap=.2,
+                                        device_id=config.device_id,
+                                        gap=config.inter_operation_delay_ms / 1000,
                                         transport_mode=config.transport_mode,
                                         detailed_diagnostics=config.detailed_diagnostics)
         self.hass = hass
@@ -131,7 +138,10 @@ class AirzoneRuntime:
         self.automatic = AutomaticRecovery(self.startup)
         self.poller = Poller(self.manager, config.zones, presence_lifecycle=self.presence,
                              read_mode=config.read_mode, switch_health=self.guard,
-                             system_bursts=True)
+                             system_bursts=True,
+                             # Keep the original I/O budget when the configured
+                             # spacing grows; do not extend transport timeout.
+                             read_timeout=4 + (config.inter_operation_delay_ms - DEFAULT_GAP_MS) / 1000)
         self.bridge = None
         self.task = None
         self.started = False

@@ -143,11 +143,15 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flow["type"], "form")
         result = await self.hass.config_entries.options.async_configure(flow["flow_id"], {
             "read_mode": "unit", "transport_mode": "tcp",
-            "detailed_diagnostics": False, "notification_service": "none"})
+            "detailed_diagnostics": False, "notification_service": "none",
+            "inter_operation_delay_ms": 500.0})
         self.assertEqual(result["type"], "create_entry")
         await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
         self.assertTrue(old.closed)
         self.assertEqual(entry.runtime_data.poller.read_mode, "unit")
+        self.assertEqual(entry.options["inter_operation_delay_ms"], 500)
+        self.assertEqual(entry.runtime_data.transport.gap, .5)
+        self.assertAlmostEqual(entry.runtime_data.poller.read_timeout, 4.3)
         self.assertEqual({e.unique_id: e.entity_id for e in
                           er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
         self.assertEqual(self.server.power_events, [])
@@ -195,7 +199,8 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             flow = await manager.options.async_init(entry.entry_id)
             result = await manager.options.async_configure(flow["flow_id"], {
                 "read_mode": "burst", "transport_mode": protocol,
-                "detailed_diagnostics": False, "notification_service": "none"})
+                "detailed_diagnostics": False, "notification_service": "none",
+                "inter_operation_delay_ms": 1000 if rtu else 200})
             self.assertEqual(result["type"], "form")
             self.assertEqual(result["step_id"], "transport")
             self.assertFalse(old.control_available)
@@ -214,6 +219,12 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await self.ready(entry)
             self.assertTrue(old.closed)
             self.assertEqual(entry.runtime_data.config.transport_mode, protocol)
+            self.assertEqual(entry.runtime_data.transport.gap, 1.0 if rtu else .2)
+            self.assertEqual(entry.options["inter_operation_delay_ms"], 1000 if rtu else 200)
+            observed = self.server.requests[before:]
+            self.assertGreaterEqual(len(observed), 2)
+            self.assertTrue(all(b.time - a.time >= (.995 if rtu else .195)
+                                for a, b in zip(observed, observed[1:])))
             self.assertFalse(entry.runtime_data.auto_absence_enabled)
             self.assertEqual({e.unique_id: e.entity_id for e in
                               er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)

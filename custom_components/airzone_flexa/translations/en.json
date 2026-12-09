@@ -334,7 +334,11 @@
           "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos",
           "read_mode": "Register reading mode",
           "transport_mode": "Communication protocol",
-          "detailed_diagnostics": "Detailed packet logging (debug level)"
+          "detailed_diagnostics": "Detailed packet logging (debug level)",
+          "inter_operation_delay_ms": "Modbus inter-operation delay"
+        },
+        "data_description": {
+          "inter_operation_delay_ms": "Minimum pause after each Modbus exchange, including failures (200–1000 ms; default 200 ms). A long delay can slow unit polling."
         }
       },
       "transport": {
@@ -349,7 +353,8 @@
       "invalid_notification_service": "Choose an available mobile destination or No notifications.",
       "invalid_communication": "Invalid communication parameter.",
       "communication_change_blocked": "Command in progress or unresolved recovery. Retry when the system is stable.",
-      "confirmation_required": "Explicit confirmation required."
+      "confirmation_required": "Explicit confirmation required.",
+      "invalid_inter_operation_delay": "Enter an integer between 200 and 1000 ms."
     }
   },
   "selector": {

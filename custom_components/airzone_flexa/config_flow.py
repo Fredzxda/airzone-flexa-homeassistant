@@ -8,7 +8,8 @@ from .installation import endpoint_identity, validate_connection, authorize_new
 from .modbus_client import ModbusTransport
 from .runtime import RuntimeConfig
 from .verified_store import StorageError
-from .read_mode import (READ_MODES, READ_BURST, TRANSPORT_MODES, DEFAULT_TRANSPORT)
+from .read_mode import (READ_MODES, READ_BURST, TRANSPORT_MODES, DEFAULT_TRANSPORT,
+                        MIN_GAP_MS, MAX_GAP_MS, normalize_gap_ms)
 
 
 def _choice(values, key):
@@ -146,14 +147,22 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             read_mode = user_input.get("read_mode", current.read_mode)
             transport_mode = user_input.get("transport_mode", current.transport_mode)
             detailed = user_input.get("detailed_diagnostics", current.detailed_diagnostics)
+            try:
+                gap_ms = normalize_gap_ms(user_input.get("inter_operation_delay_ms",
+                                                        current.inter_operation_delay_ms))
+            except ValueError:
+                gap_ms = None
             if not valid_notification_service(service) or selected not in choices:
                 errors["notification_service"] = "invalid_notification_service"
+            elif gap_ms is None:
+                errors["inter_operation_delay_ms"] = "invalid_inter_operation_delay"
             elif read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES or type(detailed) is not bool:
                 errors["base"] = "invalid_communication"
             else:
                 pending = {**entry.options, "notification_service": service,
                            "read_mode": read_mode, "transport_mode": transport_mode,
                            "detailed_diagnostics": detailed,
+                           "inter_operation_delay_ms": gap_ms,
                            "automatic_absence_recovery": (
                                entry.data.get("switch_id") is not None
                                and user_input.get("automatic_absence_recovery") is True)}
@@ -179,6 +188,10 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
         fields = {
             vol.Required("read_mode", default=current.read_mode): _choice(READ_MODES, "read_mode"),
             vol.Required("transport_mode", default=current.transport_mode): _choice(TRANSPORT_MODES, "transport_mode"),
+            vol.Required("inter_operation_delay_ms", default=current.inter_operation_delay_ms):
+                selector.NumberSelector(selector.NumberSelectorConfig(
+                    min=MIN_GAP_MS, max=MAX_GAP_MS, step=1, unit_of_measurement="ms",
+                    mode=selector.NumberSelectorMode.BOX)),
             vol.Required("detailed_diagnostics", default=current.detailed_diagnostics): bool,
             vol.Optional("notification_service", default=(saved_service if saved_service in choices
                          else _NO_NOTIFICATION)): _choice(choices, "notification_service")}

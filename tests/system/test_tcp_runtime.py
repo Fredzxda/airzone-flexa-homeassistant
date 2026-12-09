@@ -81,6 +81,29 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: all(runtime.zone_available(z) for z in self.config.zones))
         self.assertEqual(runtime.bridge.status, "normal")
 
+    async def test_configured_inter_operation_delay_bounds_and_defaults(self):
+        from custom_components.airzone_flexa.read_mode import normalize_gap_ms
+        self.assertEqual(self.config.inter_operation_delay_ms, 200)
+        for value in (200, 500.0, 1000):
+            self.assertEqual(normalize_gap_ms(value), int(value))
+        for value in (True, False, 0, 199, 1001, 200.5, "500", None,
+                      float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize_gap_ms(value)
+        for value in (0, 199, 1001, 200.5, True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                replace(self.config, inter_operation_delay_ms=value)
+        self.config = replace(self.config, inter_operation_delay_ms=500)
+        runtime = await self.runtime()
+        self.assertEqual(runtime.transport.gap, .5)
+        self.assertAlmostEqual(runtime.poller.read_timeout, 4.3)
+        await self.ready(runtime)
+        self.assertTrue(all(b.time - a.time >= .495
+                            for a, b in zip(self.server.requests, self.server.requests[1:])))
+        diagnostic = await async_get_config_entry_diagnostics(
+            self.hass, SimpleNamespace(runtime_data=runtime))
+        self.assertEqual(diagnostic["configuration"]["inter_operation_delay_ms"], 500)
+
     async def test_six_zone_polling_wire_addresses_and_real_pacing(self):
         runtime = await self.runtime()
         await self.ready(runtime)

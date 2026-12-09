@@ -8,6 +8,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
                               "switch_configured": runtime.config.switch_id is not None,
                               "read_mode": runtime.poller.read_mode,
                               "transport_mode": runtime.config.transport_mode,
-                              "detailed_diagnostics": runtime.config.detailed_diagnostics},
+                              "detailed_diagnostics": runtime.config.detailed_diagnostics,
+                              "inter_operation_delay_ms": runtime.config.inter_operation_delay_ms},
             "transport_session": dict(getattr(runtime.transport, "events", {})),
             "runtime": supervision(runtime)}
