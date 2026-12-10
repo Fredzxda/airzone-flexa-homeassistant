@@ -277,7 +277,7 @@ class AirzoneRuntime:
         status = "refused"
         attempts = 0
         if not self.control_available or (zone is not None and not self.zone_available(zone)):
-            self.manager.statistics.command("entity_write", status, attempts)
+            self.manager.statistics.command("entity_write", status, attempts, loop.time() - started)
             self.command_last[zone] = {"status": status, "duration": 0.0, "attempts": attempts}
             self.command_revision += 1
             self.publish_state()
@@ -308,7 +308,7 @@ class AirzoneRuntime:
             status = "cancelled"
             raise
         finally:
-            self.manager.statistics.command("entity_write", status, attempts)
+            self.manager.statistics.command("entity_write", status, attempts, loop.time() - started)
             if self.command_pending.get(key, (None,))[0] is token:
                 del self.command_pending[key]
                 if status in ("expired", "error", "cancelled", "suspended"):
