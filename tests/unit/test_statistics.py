@@ -40,3 +40,21 @@ class StatisticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["commands"]["write.suspended"], 1)
         self.assertEqual(stats["operations"], {})
         self.assertIsNone(stats["success_rate"])
+
+
+    def test_entity_duration_persistence_and_legacy_restore(self):
+        from custom_components.airzone_flexa.statistics import Statistics, PersistentStatistics
+        stats = PersistentStatistics()
+        stats.command("entity_write", "confirmed", 2, 6.0)
+        stats.command("entity_write", "expired", 4, 120.0)
+        stats.command("read", "confirmed", 1)
+        for snapshot in (stats.snapshot(), stats.cumulative_snapshot()):
+            self.assertEqual(snapshot["entity_command_duration_count"], 2)
+            self.assertEqual(snapshot["entity_command_mean_seconds"], 63.0)
+            self.assertEqual(snapshot["entity_command_max_seconds"], 120.0)
+            self.assertEqual(snapshot["commands"]["entity_write.recovered"], 1)
+        data = stats.cumulative.export()
+        self.assertEqual(Statistics.restore(data).snapshot()["entity_command_mean_seconds"], 63.0)
+        for key in ("entity_duration_sum", "entity_duration_max", "entity_duration_count"):
+            data.pop(key)
+        self.assertIsNone(Statistics.restore(data).snapshot()["entity_command_mean_seconds"])
