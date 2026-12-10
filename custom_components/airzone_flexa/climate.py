@@ -47,7 +47,8 @@ class AirzoneZone(AirzoneEntity, ClimateEntity):
     @property
     def extra_state_attributes(self):
         return {"data_stale": self.available and not self.runtime.zone_available(self.zone),
-                "control_ready": self.runtime.zone_available(self.zone)}
+                "control_ready": self.runtime.zone_available(self.zone),
+                **self.runtime.command_attributes(self.zone)}
 
     @property
     def hvac_mode(self):
