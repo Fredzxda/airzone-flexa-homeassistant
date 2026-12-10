@@ -75,3 +75,33 @@ class EntityCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.publications[-1]["command_pending"])
         self.assertEqual(runtime.poller.last_good[runtime.address].value, 4)
         self.assertEqual(runtime.command_attributes(2)["last_command_attempts"], 2)
+
+
+    async def test_superseded_command_cannot_clear_new_pending(self):
+        runtime = RuntimeHarness()
+        old_gate = asyncio.Event()
+        new_gate = asyncio.Event()
+
+        async def execute(*args, **kwargs):
+            if kwargs["value"] == 4:
+                await old_gate.wait()
+                return Result("superseded", None, 1)
+            await new_gate.wait()
+            return Result("confirmed", 0, 1)
+
+        runtime.manager.execute.side_effect = execute
+        old = asyncio.create_task(runtime.command(runtime.address, value=4, mask=4, zone=2))
+        await asyncio.sleep(0)
+        new = asyncio.create_task(runtime.command(runtime.address, value=0, mask=4, zone=2))
+        await asyncio.sleep(0)
+        old_gate.set()
+        with self.assertRaises(HomeAssistantError):
+            await old
+        attrs = runtime.command_attributes(2)
+        self.assertTrue(attrs["command_pending"])
+        self.assertEqual(attrs["command_requested"][0]["value"], 0)
+        new_gate.set()
+        await new
+        self.assertFalse(runtime.command_attributes(2)["command_pending"])
+        self.assertEqual(runtime.command_attributes(2)["last_command_status"], "confirmed")
+        self.assertEqual(runtime.poller.last_good[runtime.address].value, 0)
