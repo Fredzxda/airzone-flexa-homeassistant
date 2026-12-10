@@ -160,6 +160,8 @@ class AirzoneRuntime:
         self.command_pending = {}
         self.command_last = {}
         self.command_revision = 0
+        self.command_uncertain = {}
+        self.command_latest = {}
         self.maintenance_task = None
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
@@ -244,6 +246,7 @@ class AirzoneRuntime:
             self.bridge.status if self.bridge else self.automatic.status,
             self.automatic.retries, self.poller.health.state,
             self.manager.statistics.revision, self.command_revision,
+            tuple((z, self.command_attributes(z)["command_uncertain"]) for z in (*self.config.zones, None)),
             tuple((z, r.state, r.loss_count) for z, r in self.presence.tracker.records.items()),
             None if self.guard is None else (self.guard.state,
                 self.guard.can_restart(self.power.clock())))
@@ -255,7 +258,11 @@ class AirzoneRuntime:
     def command_attributes(self, zone):
         pending = [data for key, data in self.command_pending.items() if key[0] == zone]
         last = self.command_last.get(zone, {})
+        uncertain = any(key[0] == zone and (self.poller.last_good.get(key[1]) is None or
+            self.poller.last_good[key[1]].timestamp <= timestamp)
+            for key, timestamp in self.command_uncertain.items())
         return {"command_pending": bool(pending),
+                "command_uncertain": uncertain,
                 "command_requested": [data[1] for data in pending],
                 "last_command_status": last.get("status"),
                 "last_command_duration": last.get("duration"),
@@ -275,6 +282,7 @@ class AirzoneRuntime:
             self.command_revision += 1
             self.publish_state()
             raise HomeAssistantError("Airzone control unavailable")
+        self.command_latest[zone] = token
         self.command_pending[key] = (token, {"address": address, "value": value, "mask": mask})
         self.command_revision += 1
         generation = self.manager.generation
@@ -290,9 +298,11 @@ class AirzoneRuntime:
                 if status == "confirmed":
                     status = "suspended"
                 if status not in ("superseded", "suspended"):
-                    self.poller.due[SYSTEM_MODE if zone is None else zone_address(zone, ZONE_STATE)] = 0
+                    self.poller.due[address if self.poller.read_mode != READ_BURST else
+                        SYSTEM_MODE if zone is None else zone_address(zone, ZONE_STATE)] = 0
                 raise HomeAssistantError(f"Airzone command not confirmed: {status}")
             self.poller._record(address, result.value, loop.time())
+            self.command_uncertain.pop(key, None)
             return result.value
         except asyncio.CancelledError:
             status = "cancelled"
@@ -301,6 +311,9 @@ class AirzoneRuntime:
             self.manager.statistics.command("entity_write", status, attempts)
             if self.command_pending.get(key, (None,))[0] is token:
                 del self.command_pending[key]
+                if status in ("expired", "error", "cancelled", "suspended"):
+                    self.command_uncertain[key] = loop.time()
+            if self.command_latest.get(zone) is token:
                 self.command_last[zone] = {"status": status,
                     "duration": round(loop.time() - started, 3), "attempts": attempts}
             self.command_revision += 1
