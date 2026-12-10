@@ -32,6 +32,10 @@ def supervision(runtime):
         "zones": {str(zone): {
             **asdict(record), "available": runtime.zone_display_available(zone),
             "control_ready": runtime.zone_available(zone),
+            "control_ready_seconds": round(runtime.control_seconds[zone], 3),
+            "control_ready_rate": (None if not runtime.availability_elapsed else
+                runtime.control_seconds[zone] / runtime.availability_elapsed),
+            "command": runtime.command_attributes(zone),
             "display_available_seconds": round(runtime.availability_seconds[zone], 3),
             "display_availability_rate": (None if not runtime.availability_elapsed else
                 runtime.availability_seconds[zone] / runtime.availability_elapsed),
