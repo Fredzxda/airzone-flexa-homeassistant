@@ -24,6 +24,8 @@ def supervision(runtime):
         "health_tripped": runtime.poller.health.tripped,
         "suspensions": sorted(runtime.manager.suspension_reasons),
         "retry_count": runtime.automatic.retries,
+        "manual_maintenance_available": runtime.maintenance_available,
+        "manual_absence_recovery_available": runtime._manual_absence_snapshot() is not None,
         "automatic_absence_recovery": {
             "enabled": runtime.auto_absence_enabled,
             "last_admission_result": runtime.absence_recovery_blocker,

@@ -61,6 +61,9 @@ class AbsenceRecovery:
         self.last_valid = now
         self.missed_probes = 0
         present = word & mask
+        # Track consecutive valid zeros independently of automatic arming.
+        # Explicit recovery may be requested even when auto admission failed.
+        self.zero_reads = self.zero_reads + 1 if not present else 0
         if present == mask:
             self.armed = True
             self.candidate = None
@@ -87,10 +90,8 @@ class AbsenceRecovery:
                 self.reason = "missing_or_stale_settings"
                 return
             self.candidate = AbsenceCandidate(now, epoch, mode, settings)
-            self.zero_reads = 1
             self.reason = "confirming_absence"
         elif self.candidate is not None:
-            self.zero_reads += 1
             self.reason = "confirming_absence"
 
     def eligible(self, now, *, epoch, delay, max_gap):

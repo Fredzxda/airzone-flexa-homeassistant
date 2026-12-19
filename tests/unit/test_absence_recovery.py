@@ -138,3 +138,16 @@ class AbsenceRecoveryTests(unittest.TestCase):
             self.observe(now, None)
         self.assertIsNone(self.eligible(195))
         self.assertEqual(self.policy.reason, "consecutive_probe_failures")
+
+    def test_explicit_absence_evidence_independent_of_automatic_arming(self):
+        self.observe(0, 0)
+        self.observe(15, 0)
+        self.assertEqual(self.policy.zero_reads, 2)
+        self.assertFalse(self.policy.armed)
+        self.assertIsNone(self.eligible(135))
+        self.observe(30, None)
+        self.assertEqual(self.policy.zero_reads, 0)
+        self.observe(45, 0)
+        self.assertEqual(self.policy.zero_reads, 1)
+        self.observe(60, 63)
+        self.assertEqual(self.policy.zero_reads, 0)

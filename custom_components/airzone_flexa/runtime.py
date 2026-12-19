@@ -37,6 +37,9 @@ from .switch_reconciliation import SwitchReconciliation
 from .supervision import TransitionNotifications
 
 _LOGGER = logging.getLogger(__name__)
+# Explicit all-absent recovery only: bounded last confirmed settings.
+# Ordinary and automatic snapshot freshness is unchanged (2 x fast interval).
+MANUAL_ABSENCE_SETTINGS_MAX_AGE = 15 * 60
 
 
 @dataclass(frozen=True)
@@ -320,13 +323,45 @@ class AirzoneRuntime:
             self.command_revision += 1
             self.publish_state()
 
+    def _manual_absence_snapshot(self):
+        """Read-only admission for explicit recovery during health suspension.
+
+        This does not depend on opt-in automatic arming or its candidate.
+        A recent confirmed zero, two consecutive valid zero reads and the
+        existing electrical qualification are still required. Never use
+        unknown communication as absence evidence.
+        """
+        health = self.poller.health
+        now = asyncio.get_running_loop().time()
+        sample = self.poller.samples.get(ZONE_PRESENCE)
+        if (self.power is None or self.guard is None
+                or self.manager.suspension_reasons != {"health"}
+                or not health.tripped or health.state != "zones_lost"
+                or sample is None or sample.value is None
+                or sample.value & self.poller.mask
+                or sample.timestamp != health.last_sample
+                or not 0 <= now - sample.timestamp <= health.max_sample_gap
+                or self.absence_recovery.epoch != self.manager.maintenance_epoch
+                or self.absence_recovery.zero_reads < 2
+                or not self.guard.can_restart(self.power.clock())):
+            return None
+        try:
+            mode, settings = self.confirmed.snapshot(max_age=MANUAL_ABSENCE_SETTINGS_MAX_AGE)
+            if mode not in (1, 3, 4):
+                return None
+            return mode, settings
+        except (ValueError, KeyError):
+            return None
+
     @property
     def maintenance_available(self):
-        if (not self.control_available or not binding_valid(self.config)
-                or self.bridge.status != "normal"
+        if (not self.started or self.closed or not binding_valid(self.config)
+                or self.bridge is None or self.bridge.status != "normal"
                 or self.maintenance_task is not None and not self.maintenance_task.done()
                 or self.manager.maintenance_owner is not None):
             return False
+        if not self.control_available:
+            return self._manual_absence_snapshot() is not None
         mode = self.sample(SYSTEM_MODE)
         if mode is None or mode & MODE_MASK not in (1, 3, 4):
             return False
@@ -339,22 +374,30 @@ class AirzoneRuntime:
         if not self.maintenance_available or self.startup.lock.locked():
             raise HomeAssistantError("Airzone maintenance not currently authorized")
         async with self.startup.lock:
-            if not await self._obligations_clear():
+            absent = self.manager.suspension_reasons == {"health"}
+            if not await self._obligations_clear(allow_health=absent):
                 raise HomeAssistantError("Unresolved Airzone recovery obligation")
             if not self.maintenance_available or self.manager.pending:
                 raise HomeAssistantError("Airzone state changed or command still active")
             try:
-                mode, settings = self.confirmed.snapshot(max_age=2 * self.poller.fast_interval)
-                if mode != self.sample(SYSTEM_MODE) & MODE_MASK:
-                    raise ValueError("Operating mode changed")
-            except (ValueError, KeyError) as err:
+                if absent:
+                    snapshot = self._manual_absence_snapshot()
+                    if snapshot is None:
+                        raise ValueError("Confirmed absence or saved settings changed")
+                    mode, settings = snapshot
+                else:
+                    mode, settings = self.confirmed.snapshot(max_age=2 * self.poller.fast_interval)
+                    if mode != self.sample(SYSTEM_MODE) & MODE_MASK:
+                        raise ValueError("Operating mode changed")
+            except (ValueError, KeyError, TypeError) as err:
                 raise HomeAssistantError("Fresh confirmed settings required") from err
             # Close admission before yielding. The durable coordinator owns
             # the exclusive maintenance boundary and writes the checkpoint
             # before any electrical action. Never accept a second request.
             self.bridge.publish("recovering")
             self.maintenance_task = asyncio.create_task(
-                self._perform_maintenance(mode, settings))
+                self._perform_maintenance(mode, settings, require_all_absent=absent,
+                                          explicit_absence=absent))
         self.publish_state()
 
     async def _consider_absence_recovery(self):
@@ -400,7 +443,8 @@ class AirzoneRuntime:
             self.maintenance_task = asyncio.create_task(self._perform_maintenance(
                 candidate.mode, candidate.settings, require_all_absent=True))
 
-    async def _perform_maintenance(self, mode, settings, *, require_all_absent=False):
+    async def _perform_maintenance(self, mode, settings, *, require_all_absent=False,
+                                   explicit_absence=False):
         try:
             async with self.startup.lock:
                 if self.closed:
@@ -411,7 +455,9 @@ class AirzoneRuntime:
                         self.manager.suspension_reasons != {"health"}
                         or self.poller.health.state != "zones_lost"
                         or not self.guard.can_restart(self.power.clock())):
-                    raise HomeAssistantError("Automatic absence authorization changed")
+                    raise HomeAssistantError("Absence authorization changed")
+                if explicit_absence and self._manual_absence_snapshot() != (mode, settings):
+                    raise HomeAssistantError("Explicit absence evidence changed")
                 if self.power is None:
                     await self.recovery.prepare_manual(settings, approved_mode=mode)
                     await self.presence.before_power()
@@ -631,8 +677,7 @@ class AirzoneRuntime:
                         if not self.guard.persisted_incoherence:
                             self.guard.tick(self.power.clock(),
                                             obligations_clear=await self._obligations_clear(
-                                                allow_health=self.auto_absence_enabled and
-                                                self.poller.health.state == "zones_lost"))
+                                                allow_health=self.poller.health.state == "zones_lost"))
                         if await self.reconciliation.step():
                             self.bridge.publish("normal")
             except Exception:

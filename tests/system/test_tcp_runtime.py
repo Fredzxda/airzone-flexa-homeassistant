@@ -500,6 +500,48 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await journals.checkpoints.load())
             await self.ready(runtime)
 
+    async def test_manual_button_recovers_confirmed_absence_with_auto_disabled(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.ready(runtime)
+            runtime.poller.health_interval = .2
+            runtime.poller.health.loss_after = .4
+            runtime.guard.stable_after = .1
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()))
+            # Explicit recovery must not depend on an automatic candidate.
+            runtime.absence_recovery.armed = False
+            self.server.presence(())
+            runtime.poller.next_health = 0
+            await self.until(lambda: runtime.poller.health.tripped)
+            button = MaintenanceRequest(runtime)
+            await self.until(lambda: button.available)
+            self.assertFalse(runtime.auto_absence_enabled)
+            self.assertIsNone(runtime.absence_recovery.candidate)
+            self.assertFalse(runtime.control_available)
+            self.assertEqual(self.electrical_calls, [])
+            diagnostic = await async_get_config_entry_diagnostics(
+                self.hass, SimpleNamespace(runtime_data=runtime))
+            self.assertTrue(diagnostic["runtime"]["manual_absence_recovery_available"])
+            # Stale settings must not be used by the explicit button.
+            value, timestamp = runtime.confirmed.values[259]
+            runtime.confirmed.values[259] = (value, 0)
+            self.assertFalse(button.available)
+            with self.assertRaises(HomeAssistantError):
+                await button.async_press()
+            self.assertEqual(self.electrical_calls, [])
+            runtime.confirmed.values[259] = (value, timestamp)
+            await button.async_press()
+            self.assertFalse(button.available)
+            async with asyncio.timeout(30):
+                await asyncio.shield(runtime.maintenance_task)
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assertEqual(self.electrical_evidence[0][2].settings, settings)
+            self.assert_restored(settings)
+            self.assertIsNone(await journals.checkpoints.load())
+            await self.ready(runtime)
+
     async def test_disabled_or_unconfirmed_absence_never_cuts_power(self):
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
             journals, settings = await self.electrical_fixture()
@@ -528,6 +570,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             runtime.poller.next_health = 0
             await self.until(lambda: runtime.poller.health.tripped, timeout=20)
             self.assertEqual(runtime.poller.health.state, "communication_lost")
+            self.assertFalse(MaintenanceRequest(runtime).available)
             self.assertIsNone(runtime.maintenance_task)
             self.assertEqual(self.electrical_calls, [])
             self.assertIsNone(await journals.checkpoints.load())
