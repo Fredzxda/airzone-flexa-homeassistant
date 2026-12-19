@@ -515,6 +515,11 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: runtime.poller.health.tripped, timeout=5)
             self.assertIsNone(runtime.maintenance_task)
             self.assertEqual(self.electrical_calls, [])
+            diagnostic = await async_get_config_entry_diagnostics(
+                self.hass, SimpleNamespace(runtime_data=runtime))
+            recovery = diagnostic["runtime"]["automatic_absence_recovery"]
+            self.assertFalse(recovery["enabled"])
+            self.assertEqual(recovery["last_admission_result"], "disabled")
             self.server.presence(range(1, 7))
             runtime.poller.next_health = 0
             await self.ready(runtime)

@@ -165,6 +165,7 @@ class AirzoneRuntime:
         self.maintenance_task = None
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
+        self.absence_recovery_blocker = "not_evaluated"
         self.clock_sync = DailyClockSync()
         self.notifications = TransitionNotifications(hass)
 
@@ -357,32 +358,44 @@ class AirzoneRuntime:
         self.publish_state()
 
     async def _consider_absence_recovery(self):
-        if (not self.auto_absence_enabled or self.power is None
-                or not binding_valid(self.config) or self.closed
-                or self.bridge.status != "normal"
-                or self.manager.suspension_reasons != {"health"}
-                or self.startup.lock.locked()
-                or self.manager.pending
-                or self.maintenance_task is not None and not self.maintenance_task.done()):
-            return
+        def blocked(reason):
+            self.absence_recovery_blocker = reason
+
+        if not self.auto_absence_enabled:
+            return blocked("disabled")
+        if self.power is None or not binding_valid(self.config):
+            return blocked("power_binding_invalid")
+        if self.closed or self.bridge.status != "normal":
+            return blocked("runtime_not_normal")
         health = self.poller.health
+        if health.state != "zones_lost":
+            return blocked("absence_not_confirmed")
+        if not health.tripped:
+            return blocked("health_delay")
+        if self.manager.suspension_reasons != {"health"}:
+            return blocked("other_suspension")
+        if (self.startup.lock.locked() or self.manager.pending
+                or self.maintenance_task is not None and not self.maintenance_task.done()):
+            return blocked("operation_in_progress")
         now = asyncio.get_running_loop().time()
         candidate = self.absence_recovery.eligible(now,
             epoch=self.manager.maintenance_epoch, delay=health.loss_after,
             max_gap=health.max_sample_gap)
-        if candidate is None or health.state != "zones_lost" or not health.tripped:
-            return
+        if candidate is None:
+            return blocked("absence_evidence_incomplete")
         async with self.startup.lock:
             if not await self._obligations_clear(allow_health=True):
-                return
-            if (self.closed or self.manager.suspension_reasons != {"health"}
-                    or self.manager.pending or not self.guard.can_restart(self.power.clock())):
-                return
+                return blocked("durable_obligation")
+            if self.closed or self.manager.suspension_reasons != {"health"} or self.manager.pending:
+                return blocked("authorization_changed")
+            if not self.guard.can_restart(self.power.clock()):
+                return blocked("power_not_qualified")
             if self.absence_recovery.eligible(asyncio.get_running_loop().time(),
                     epoch=self.manager.maintenance_epoch, delay=health.loss_after,
                     max_gap=health.max_sample_gap) != candidate:
-                return
+                return blocked("absence_evidence_changed")
             self.absence_recovery.consume(candidate)
+            self.absence_recovery_blocker = "admitted"
             self.bridge.publish("recovering")
             self.maintenance_task = asyncio.create_task(self._perform_maintenance(
                 candidate.mode, candidate.settings, require_all_absent=True))

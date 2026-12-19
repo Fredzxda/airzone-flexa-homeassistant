@@ -24,6 +24,16 @@ def supervision(runtime):
         "health_tripped": runtime.poller.health.tripped,
         "suspensions": sorted(runtime.manager.suspension_reasons),
         "retry_count": runtime.automatic.retries,
+        "automatic_absence_recovery": {
+            "enabled": runtime.auto_absence_enabled,
+            "last_admission_result": runtime.absence_recovery_blocker,
+            "evidence_state": runtime.absence_recovery.reason,
+            "armed": runtime.absence_recovery.armed,
+            "candidate_present": runtime.absence_recovery.candidate is not None,
+            "attempt_consumed": runtime.absence_recovery.consumed,
+            "consecutive_missed_probes": runtime.absence_recovery.missed_probes,
+            "consecutive_zero_reads": runtime.absence_recovery.zero_reads,
+        },
         "switch": None if guard is None else {
             "state": guard.state, "degraded": guard.degraded,
             "incoherent": guard.persisted_incoherence,
