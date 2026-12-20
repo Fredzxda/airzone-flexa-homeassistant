@@ -237,7 +237,9 @@ def _summary(preview):
 class GlobalRecoveryFlow(RepairsFlow):
     def __init__(self, bridge, issue_id, status):
         self.bridge = bridge
-        self.issue_id = issue_id
+        # Keep the original issue identity even when HA replaces flow context.
+        # Do not set RepairsFlow.issue_id (deprecated since HA 2026.12).
+        self._bound_issue_id = issue_id
         self.status = status
         self.actions = ()
         self.preview = None
@@ -251,7 +253,7 @@ class GlobalRecoveryFlow(RepairsFlow):
 
     async def async_step_init(self, user_input=None):
         try:
-            self.actions = await self.bridge.global_actions(self.issue_id, self.status)
+            self.actions = await self.bridge.global_actions(self._bound_issue_id, self.status)
         except Exception:
             _LOGGER.debug("Global recovery actions unavailable", exc_info=True)
             return self.async_abort(reason="unavailable")
@@ -267,7 +269,7 @@ class GlobalRecoveryFlow(RepairsFlow):
             return self._action_form({"action": "invalid_source"})
         self.preview = None
         try:
-            self.preview = await self.bridge.global_preview(self.issue_id, self.status, action)
+            self.preview = await self.bridge.global_preview(self._bound_issue_id, self.status, action)
         except Exception:
             _LOGGER.debug("Global recovery preview unavailable", exc_info=True)
             return self._action_form({"base": "still_blocked"})
@@ -334,7 +336,7 @@ class GlobalRecoveryFlow(RepairsFlow):
         if user_input.get("confirmed") is not True:
             return self._confirm_form({"confirmed": "confirmation_required"})
         try:
-            changed = await self.bridge.global_apply(self.issue_id, self.status,
+            changed = await self.bridge.global_apply(self._bound_issue_id, self.status,
                 self.preview, confirmed=True, source=self.selected_settings_source, settings=self.settings)
         except Exception:
             _LOGGER.debug("Global recovery action refused", exc_info=True)

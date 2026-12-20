@@ -4,7 +4,9 @@ Base: the qualified 0.1.7 production commit. PyModbus remains the default
 and its original request implementation is retained unchanged. TModbus
 is available as an explicit alternative via modbus-connection 4.12.8.
 The versions match Home Assistant 2026.12.3: pymodbus 3.13.1,
-tmodbus 1.1.0. This development candidate targets that HA release.
+tmodbus 1.1.0. CI pins these exact reference versions, while the integration
+manifest declares minimum versions to comply with Hassfest and HA's own
+package constraints. This development candidate targets that HA release.
 
 ## Scope and invariants
 

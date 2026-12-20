@@ -88,7 +88,9 @@ class ManualRepair:
 class ManualRecoveryFlow(RepairsFlow):
     def __init__(self, bridge, issue_id, status):
         self.bridge = bridge
-        self.issue_id = issue_id
+        # Keep the original issue identity even when HA replaces flow context.
+        # Do not set RepairsFlow.issue_id (deprecated since HA 2026.12).
+        self._bound_issue_id = issue_id
         self.status = status
         self.preview_data = None
 
@@ -106,7 +108,7 @@ class ManualRecoveryFlow(RepairsFlow):
 
     async def async_step_init(self, user_input=None):
         try:
-            self.preview_data = await self.bridge.preview(self.issue_id, self.status)
+            self.preview_data = await self.bridge.preview(self._bound_issue_id, self.status)
         except Exception:
             _LOGGER.debug("Manual recovery preview unavailable", exc_info=True)
             return self.async_abort(reason="unavailable")
@@ -120,7 +122,7 @@ class ManualRecoveryFlow(RepairsFlow):
         if user_input.get("confirmed") is not True:
             return self._form({"confirmed": "confirmation_required"})
         try:
-            changed = await self.bridge.apply(self.issue_id, self.status,
+            changed = await self.bridge.apply(self._bound_issue_id, self.status,
                 preview=self.preview_data, action=user_input.get("action"), confirmed=True)
         except Exception:
             _LOGGER.debug("Manual recovery refused", exc_info=True)
