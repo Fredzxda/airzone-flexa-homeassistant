@@ -16,7 +16,7 @@ from custom_components.airzone_flexa.repairs import async_create_fix_flow
 from custom_components.airzone_flexa.select import AirzoneSystemMode
 from custom_components.airzone_flexa.diagnostics import async_get_config_entry_diagnostics
 from custom_components.airzone_flexa.journal_inventory import JournalInventory
-from custom_components.airzone_flexa.modbus_client import ModbusTransport
+from custom_components.airzone_flexa.modbus_client import ModbusTransport, create_transport
 from custom_components.airzone_flexa.command_manager import TransportError
 from custom_components.airzone_flexa.power import PowerError
 from custom_components.airzone_flexa.recovery_checkpoint import RecoveryCheckpoint
@@ -58,7 +58,8 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                confirmed_new=True)
         # Ordinary tests retain the production 200 ms gap. Electrical tests
         # retain real TCP, but shorten pacing/settle delays to cover all stages.
-        transport = (ModbusTransport(self.config.host, port=self.config.port, gap=.005)
+        transport = (create_transport(self.config.host, port=self.config.port, gap=.005,
+                     modbus_backend=self.config.modbus_backend, transport_mode=self.config.transport_mode)
                      if electrical else None)
         runtime = AirzoneRuntime(self.hass, self.entry_id, self.config,
                                  transport=transport, poll_interval=.02)
@@ -354,6 +355,29 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.trace("ordinary control resumed", runtime)
         self.assertFalse(runtime.manager.suspended)
         self.assertTrue(all(r.loss_count == 0 for r in runtime.presence.tracker.records.values()))
+
+    async def test_tmodbus_manual_recovery_restores_all_settings(self):
+        self.config = replace(self.config, modbus_backend="tmodbus")
+        journals, settings = await self.electrical_fixture()
+        runtime = await self.runtime(provision=False, electrical=True)
+        await self.ready(runtime)
+        runtime.poller.health_interval = .2
+        runtime.guard.stable_after = .1
+        runtime.poller.next_health = 0
+        await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()))
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            button = MaintenanceRequest(runtime)
+            await self.until(lambda: button.available and runtime.manager.pending == 0)
+            await button.async_press()
+            self.assertFalse(button.available)
+            async with asyncio.timeout(30):
+                await asyncio.shield(runtime.maintenance_task)
+        self.assertEqual(self.electrical_calls, [False, True])
+        self.assertEqual(self.electrical_evidence[0][2].settings, settings)
+        self.assertFalse(await journals.power.pending())
+        self.assertIsNone(await journals.checkpoints.load())
+        self.assert_restored(settings)
+        await self.ready(runtime)
 
     async def test_interrupted_electrical_startup_restores_on_only(self):
         journals, settings = await self.electrical_fixture(initial="off")

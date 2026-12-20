@@ -56,13 +56,16 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(entity_id, f"Missing {domain}/{suffix}")
         return entity_id
 
-    async def enroll(self):
+    async def enroll(self, *, switch_id=None):
         manager = self.hass.config_entries
         flow = await manager.flow.async_init(DOMAIN, context={"source": "user"})
         self.assertEqual(flow["type"], "form")
-        result = await manager.flow.async_configure(flow["flow_id"], {
-            "host": "127.0.0.1", "port": self.server.port, "device_id": 1,
-            "zones": [str(z) for z in range(1, 7)], "confirmed_new": True})
+        data = {"host": "127.0.0.1", "port": self.server.port, "device_id": 1,
+                "zones": [str(z) for z in range(1, 7)], "confirmed_new": True}
+        if switch_id is not None:
+            self.hass.states.async_set(switch_id, "on")
+            data["switch_id"] = switch_id
+        result = await manager.flow.async_configure(flow["flow_id"], data)
         self.assertEqual(result["type"], "create_entry")
         entry = manager.async_entries(DOMAIN)[0]
         self.assertEqual(entry.state, ConfigEntryState.LOADED, entry.reason)
@@ -266,6 +269,44 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "create_entry")
         self.assertIs(entry.runtime_data, runtime)
         self.assertTrue(runtime.control_available)
+
+    async def test_backend_switch_and_rollback_preserve_entity_identity(self):
+        from custom_components.airzone_flexa.diagnostics import async_get_config_entry_diagnostics
+        from custom_components.airzone_flexa.tmodbus_client import TModbusTransport
+        from custom_components.airzone_flexa.modbus_client import ModbusTransport
+        entry = await self.enroll(switch_id="switch.flexa_simulator")
+        registry = er.async_get(self.hass)
+        ids = {e.unique_id: e.entity_id for e in
+               er.async_entries_for_config_entry(registry, entry.entry_id)}
+        climate = self.entity_id("climate", "zone_1")
+        self.assertIsInstance(entry.runtime_data.transport, ModbusTransport)
+        for backend, expected_type in (("tmodbus", TModbusTransport),
+                                       ("pymodbus", ModbusTransport)):
+            old = entry.runtime_data
+            flow = await self.hass.config_entries.options.async_init(entry.entry_id)
+            result = await self.hass.config_entries.options.async_configure(
+                flow["flow_id"], {"read_mode": "burst", "transport_mode": "tcp",
+                    "modbus_backend": backend, "inter_operation_delay_ms": 200,
+                    "notification_service": "none", "detailed_diagnostics": False,
+                    "automatic_absence_recovery": True})
+            self.assertEqual(result["type"], "create_entry")
+            await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
+            await self.ready(entry)
+            runtime = entry.runtime_data
+            self.assertTrue(old.closed)
+            self.assertIsInstance(runtime.transport, expected_type)
+            self.assertEqual(runtime.config.modbus_backend, backend)
+            self.assertFalse(runtime.auto_absence_enabled)
+            self.assertFalse(entry.options["automatic_absence_recovery"])
+            diagnostic = await async_get_config_entry_diagnostics(self.hass, entry)
+            self.assertEqual(diagnostic["configuration"]["modbus_backend"], backend)
+            self.assertEqual({e.unique_id: e.entity_id for e in
+                er.async_entries_for_config_entry(registry, entry.entry_id)}, ids)
+            target = 24.5 if backend == "tmodbus" else 23.5
+            await self.hass.services.async_call("climate", "set_temperature",
+                {"entity_id": climate, "temperature": target}, blocking=True)
+            self.assertEqual(self.server.words[259], int(target*10))
+        self.assertEqual(self.server.power_events, [])
 
     async def test_native_button_service_manual_repair_and_reload(self):
         entry = await self.enroll()

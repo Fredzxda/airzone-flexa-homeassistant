@@ -6062,7 +6062,7 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         bus = self.runtime_bus()
         data = {"host": "192.168.1.94", "port": 502, "device_id": 1,
                 "zones": ["1"], "confirmed_new": False}
-        with patch("custom_components.airzone_flexa.config_flow.ModbusTransport", return_value=bus):
+        with patch("custom_components.airzone_flexa.config_flow.create_transport", return_value=bus):
             result = await flow.async_step_user(data)
             self.assertEqual(result["errors"], {"confirmed_new": "confirmation_required"})
             self.assertEqual(bus.reads, [])

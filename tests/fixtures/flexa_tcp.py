@@ -49,6 +49,7 @@ class FlexaTCP:
         self.power_events = []
         self.reject_bursts = set()
         self.drop_next = set()
+        self.silent_next = set()
         self.ignore_writes = set()
         self.unit = 1
 
@@ -122,6 +123,9 @@ class FlexaTCP:
                 if not self.online or not self.powered or key in self.drop_next:
                     self.drop_next.discard(key)
                     break
+                if key in self.silent_next:
+                    self.silent_next.discard(key)
+                    continue
                 response = self._respond(unit, function, address, argument)
                 if self.rtu:
                     raw = bytes((unit,)) + response
