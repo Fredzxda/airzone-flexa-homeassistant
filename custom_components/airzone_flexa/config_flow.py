@@ -5,11 +5,12 @@ from homeassistant.helpers import selector
 
 from .command_manager import TransportError
 from .installation import endpoint_identity, validate_connection, authorize_new
-from .modbus_client import ModbusTransport
+from .modbus_client import create_transport, async_close_transport
 from .runtime import RuntimeConfig
 from .verified_store import StorageError
 from .read_mode import (READ_MODES, READ_BURST, TRANSPORT_MODES, DEFAULT_TRANSPORT,
-                        MIN_GAP_MS, MAX_GAP_MS, normalize_gap_ms)
+                        MIN_GAP_MS, MAX_GAP_MS, normalize_gap_ms,
+                        DEFAULT_BACKEND, MODBUS_BACKENDS)
 
 
 def _choice(values, key):
@@ -35,6 +36,7 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
                 selector.EntitySelectorConfig(domain="switch")),
             vol.Optional("read_mode", default=READ_BURST): _choice(READ_MODES, "read_mode"),
             vol.Optional("transport_mode", default=DEFAULT_TRANSPORT): _choice(TRANSPORT_MODES, "transport_mode"),
+            vol.Optional("modbus_backend", default=DEFAULT_BACKEND): _choice(MODBUS_BACKENDS, "modbus_backend"),
             vol.Required("confirmed_new", default=False): bool,
         }), errors=errors)
 
@@ -52,7 +54,8 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             controller_id = endpoint_identity(host, port, device_id)
             config = RuntimeConfig(controller_id, host, zones, switch_id, port, device_id,
                                    user_input.get("read_mode", READ_BURST),
-                                   user_input.get("transport_mode", DEFAULT_TRANSPORT))
+                                   user_input.get("transport_mode", DEFAULT_TRANSPORT),
+                                   modbus_backend=user_input.get("modbus_backend", DEFAULT_BACKEND))
         except (ValueError, KeyError, TypeError, AttributeError):
             return self._form(errors={"base": "invalid_configuration"})
         await self.async_set_unique_id(controller_id)
@@ -61,14 +64,16 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             state = self.hass.states.get(switch_id)
             if state is None or state.state != "on":
                 return self._form(errors={"switch_id": "switch_not_on"})
-        transport = ModbusTransport(host, port=port, device_id=device_id, gap=.2,
-                                    transport_mode=config.transport_mode)
+        transport = create_transport(host, port=port, device_id=device_id, gap=.2,
+                                     transport_mode=config.transport_mode,
+                                     modbus_backend=config.modbus_backend)
         try:
-            await validate_connection(transport, zones)
+            try:
+                await validate_connection(transport, zones)
+            finally:
+                await async_close_transport(transport)
         except (TransportError, OSError, TimeoutError, ValueError):
             return self._form(errors={"base": "cannot_validate"})
-        finally:
-            transport.close()
         try:
             token = await authorize_new(self.hass, config, confirmed=True)
         except (StorageError, OSError):
@@ -77,6 +82,7 @@ class AirzoneFlexaConfigFlow(config_entries.ConfigFlow, domain="airzone_flexa"):
             "controller_id": controller_id, "host": host, "port": port,
             "device_id": device_id, "zones": list(zones), "switch_id": switch_id,
             "read_mode": config.read_mode, "transport_mode": config.transport_mode,
+            "modbus_backend": config.modbus_backend,
             "provision_token": token})
 
     async def async_step_reconfigure(self, user_input=None):
@@ -146,6 +152,7 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             service = "" if selected == _NO_NOTIFICATION else selected
             read_mode = user_input.get("read_mode", current.read_mode)
             transport_mode = user_input.get("transport_mode", current.transport_mode)
+            backend = user_input.get("modbus_backend", current.modbus_backend)
             detailed = user_input.get("detailed_diagnostics", current.detailed_diagnostics)
             try:
                 gap_ms = normalize_gap_ms(user_input.get("inter_operation_delay_ms",
@@ -156,11 +163,13 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                 errors["notification_service"] = "invalid_notification_service"
             elif gap_ms is None:
                 errors["inter_operation_delay_ms"] = "invalid_inter_operation_delay"
-            elif read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES or type(detailed) is not bool:
+            elif (read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES
+                    or backend not in MODBUS_BACKENDS or type(detailed) is not bool):
                 errors["base"] = "invalid_communication"
             else:
                 pending = {**entry.options, "notification_service": service,
                            "read_mode": read_mode, "transport_mode": transport_mode,
+                           "modbus_backend": backend,
                            "detailed_diagnostics": detailed,
                            "inter_operation_delay_ms": gap_ms,
                            "automatic_absence_recovery": (
@@ -174,20 +183,22 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                     if runtime is None:
                         raise HomeAssistantError("Runtime unavailable")
                     await runtime.async_prepare_communication_change()
-                except (HomeAssistantError, StorageError, ValueError):
+                except (HomeAssistantError, StorageError, ValueError, TransportError):
                     errors["base"] = "communication_change_blocked"
                 else:
+                    # No automatic electrical recovery during a new backend
+                    # or protocol experiment. Requalify it explicitly later.
+                    if backend != current.modbus_backend or transport_mode != current.transport_mode:
+                        pending["automatic_absence_recovery"] = False
                     if transport_mode != current.transport_mode:
                         self._pending_options = pending
                         self._paused_runtime = runtime
-                        # Never carry automatic electrical recovery into an
-                        # unqualified physical protocol experiment.
-                        pending["automatic_absence_recovery"] = False
                         return await self.async_step_transport()
                     return self.async_create_entry(title="", data=pending)
         fields = {
             vol.Required("read_mode", default=current.read_mode): _choice(READ_MODES, "read_mode"),
             vol.Required("transport_mode", default=current.transport_mode): _choice(TRANSPORT_MODES, "transport_mode"),
+            vol.Required("modbus_backend", default=current.modbus_backend): _choice(MODBUS_BACKENDS, "modbus_backend"),
             vol.Required("inter_operation_delay_ms", default=current.inter_operation_delay_ms):
                 selector.NumberSelector(selector.NumberSelectorConfig(
                     min=MIN_GAP_MS, max=MAX_GAP_MS, step=1, unit_of_measurement="ms",

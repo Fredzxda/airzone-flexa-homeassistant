@@ -17,6 +17,7 @@ from .durable_startup import DurableStartup
 from .journal_inventory import JournalInventory
 from .installation import binding_valid
 from .maintenance import MaintenanceExecutor
+from .modbus_client import async_close_transport
 from .poller import Poller
 from .registers import (SYSTEM_MODE, SYSTEM_CLOCK, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET,
                         ZONE_CURRENT, ZONE_MIN, ZONE_MAX, MODE_MASK,
@@ -29,7 +30,7 @@ from .presence import PresenceTracker
 from .presence_lifecycle import PresenceLifecycle
 from .presence_store import create_presence_store
 from .read_mode import (READ_BURST, READ_MODES, DEFAULT_TRANSPORT, TRANSPORT_MODES,
-                        DEFAULT_GAP_MS, normalize_gap_ms)
+                        DEFAULT_GAP_MS, normalize_gap_ms, DEFAULT_BACKEND, MODBUS_BACKENDS)
 from .repairs import RepairsBridge, TERMINAL
 from .statistics_store import StatisticsStore
 from .switch_health import SwitchHealth
@@ -54,6 +55,7 @@ class RuntimeConfig:
     transport_mode: str = DEFAULT_TRANSPORT
     detailed_diagnostics: bool = False
     inter_operation_delay_ms: int = DEFAULT_GAP_MS
+    modbus_backend: str = DEFAULT_BACKEND
 
     def __post_init__(self):
         if (type(self.inter_operation_delay_ms) is not int
@@ -68,6 +70,7 @@ class RuntimeConfig:
                 or type(self.device_id) is not int or not 1 <= self.device_id <= 247
                 or self.read_mode not in READ_MODES
                 or self.transport_mode not in TRANSPORT_MODES
+                or self.modbus_backend not in MODBUS_BACKENDS
                 or type(self.detailed_diagnostics) is not bool
                 or (self.switch_id is not None and (
                     not isinstance(self.switch_id, str)
@@ -88,7 +91,8 @@ class RuntimeConfig:
                    options.get("read_mode", data.get("read_mode", READ_BURST)),
                    options.get("transport_mode", data.get("transport_mode", DEFAULT_TRANSPORT)),
                    options.get("detailed_diagnostics", False),
-                   normalize_gap_ms(options.get("inter_operation_delay_ms", DEFAULT_GAP_MS)))
+                   normalize_gap_ms(options.get("inter_operation_delay_ms", DEFAULT_GAP_MS)),
+                   options.get("modbus_backend", data.get("modbus_backend", DEFAULT_BACKEND)))
 
 
 class AirzoneRuntime:
@@ -97,8 +101,9 @@ class AirzoneRuntime:
         if poll_interval <= 0:
             raise ValueError("Invalid poll scheduler interval")
         if transport is None:
-            from .modbus_client import ModbusTransport
-            transport = ModbusTransport(config.host, port=config.port,
+            from .modbus_client import create_transport
+            transport = create_transport(config.host, port=config.port,
+                                        modbus_backend=config.modbus_backend,
                                         device_id=config.device_id,
                                         gap=config.inter_operation_delay_ms / 1000,
                                         transport_mode=config.transport_mode,
@@ -537,7 +542,7 @@ class AirzoneRuntime:
                 raise HomeAssistantError("Controller or recovery state not stable")
             self.manager.suspend(reason="startup")
             await self.manager.drain()
-            self.transport.close()
+            await async_close_transport(self.transport)
         self.publish_state()
 
     async def async_prepare_switch_reconfigure(self, switch_id):
@@ -720,5 +725,7 @@ class AirzoneRuntime:
                     await self.confirmed_store.flush()
                     await self.statistics.close()
                 finally:
-                    self.transport.close()
-                    self.listeners.clear()
+                    try:
+                        await async_close_transport(self.transport)
+                    finally:
+                        self.listeners.clear()

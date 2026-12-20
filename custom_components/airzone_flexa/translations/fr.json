@@ -12,7 +12,8 @@
           "switch_id": "Interrupteur d’alimentation (facultatif)",
           "confirmed_new": "Je confirme cette nouvelle installation et l’association physique du contrôleur et de l’interrupteur",
           "read_mode": "Mode de lecture",
-          "transport_mode": "Protocole de communication"
+          "transport_mode": "Protocole de communication",
+          "modbus_backend": "Moteur Modbus"
         }
       },
       "reconfigure": {
@@ -725,11 +726,14 @@
           "automatic_absence_recovery": "Récupération automatique après 120 s d’absence confirmée de tous les Tactos",
           "read_mode": "Mode de lecture",
           "transport_mode": "Protocole de communication",
-          "detailed_diagnostics": "Journalisation détaillée des trames (niveau debug)",
-          "inter_operation_delay_ms": "Délai inter-opérations Modbus"
+          "detailed_diagnostics": "Journalisation détaillée (debug)",
+          "inter_operation_delay_ms": "Délai inter-opérations Modbus",
+          "modbus_backend": "Moteur Modbus"
         },
         "data_description": {
-          "inter_operation_delay_ms": "Pause minimale après la fin de chaque échange Modbus, y compris en cas d’erreur (200 à 1 000 ms ; défaut : 200 ms). Un délai élevé peut ralentir la lecture unitaire."
+          "inter_operation_delay_ms": "Pause minimale après la fin de chaque échange Modbus, y compris en cas d’erreur (200 à 1 000 ms ; défaut : 200 ms). Un délai élevé peut ralentir la lecture unitaire.",
+          "detailed_diagnostics": "Trames brutes pour PyModbus ; opérations et résultats pour TModbus.",
+          "modbus_backend": "PyModbus est le moteur de référence. TModbus est expérimental. Un changement de moteur désactive la récupération électrique automatique jusqu’à réactivation explicite."
         }
       },
       "transport": {
@@ -764,6 +768,12 @@
     "notification_service": {
       "options": {
         "none": "Aucune notification"
+      }
+    },
+    "modbus_backend": {
+      "options": {
+        "pymodbus": "PyModbus — référence",
+        "tmodbus": "TModbus — expérimental"
       }
     }
   }

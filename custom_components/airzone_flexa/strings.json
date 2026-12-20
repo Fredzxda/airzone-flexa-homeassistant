@@ -12,7 +12,8 @@
           "switch_id": "Power switch (optional)",
           "confirmed_new": "I confirm this new installation and the physical controller/switch binding",
           "read_mode": "Register reading mode",
-          "transport_mode": "Communication protocol"
+          "transport_mode": "Communication protocol",
+          "modbus_backend": "Modbus backend"
         }
       },
       "reconfigure": {
@@ -725,11 +726,14 @@
           "automatic_absence_recovery": "Automatic recovery after 120 seconds of confirmed absence of all Tactos",
           "read_mode": "Register reading mode",
           "transport_mode": "Communication protocol",
-          "detailed_diagnostics": "Detailed packet logging (debug level)",
-          "inter_operation_delay_ms": "Modbus inter-operation delay"
+          "detailed_diagnostics": "Detailed communication logging (debug)",
+          "inter_operation_delay_ms": "Modbus inter-operation delay",
+          "modbus_backend": "Modbus backend"
         },
         "data_description": {
-          "inter_operation_delay_ms": "Minimum pause after each Modbus exchange, including failures (200–1000 ms; default 200 ms). A long delay can slow unit polling."
+          "inter_operation_delay_ms": "Minimum pause after each Modbus exchange, including failures (200–1000 ms; default 200 ms). A long delay can slow unit polling.",
+          "detailed_diagnostics": "Raw frames for PyModbus; operations and results for TModbus.",
+          "modbus_backend": "PyModbus is the reference backend. TModbus is experimental. Changing backend disables automatic power recovery until explicitly re-enabled."
         }
       },
       "transport": {
@@ -764,6 +768,12 @@
     "notification_service": {
       "options": {
         "none": "No notifications"
+      }
+    },
+    "modbus_backend": {
+      "options": {
+        "pymodbus": "PyModbus — reference",
+        "tmodbus": "TModbus — experimental"
       }
     }
   }

@@ -111,3 +111,23 @@ class ModbusTransport:
 
     def close(self):
         self.client.close()
+
+
+def create_transport(host, *, modbus_backend="pymodbus", **kwargs):
+    """Keep the original PyModbus implementation as the comparison baseline."""
+    from .read_mode import BACKEND_PYMODBUS, BACKEND_TMODBUS
+    if modbus_backend == BACKEND_PYMODBUS:
+        return ModbusTransport(host, **kwargs)
+    if modbus_backend == BACKEND_TMODBUS:
+        from .tmodbus_client import TModbusTransport
+        return TModbusTransport(host, **kwargs)
+    raise ValueError("Invalid Modbus backend")
+
+
+async def async_close_transport(transport):
+    """Drain asynchronous backends before reloading or changing endpoints."""
+    closer = getattr(transport, "async_close", None)
+    if closer is None:
+        transport.close()
+    else:
+        await closer()
