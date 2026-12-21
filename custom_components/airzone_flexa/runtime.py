@@ -758,22 +758,29 @@ class AirzoneRuntime:
             await self.close()
             raise
 
+    async def _observe_automatic(self, task):
+        """Publish progress without cancelling the durable recovery task."""
+        while not task.done() and not self.closed:
+            status = "waiting_retry" if self.automatic.waiting else "recovering"
+            if self.bridge.status != status:
+                self.bridge.publish(status)
+            self.publish_state()
+            await asyncio.wait({task}, timeout=self.poll_interval)
+        if not self.closed:
+            result = await asyncio.shield(task)
+            self.bridge.publish(await self.bridge._route(result))
+            self.publish_state()
+
     async def _run(self):
         try:
             observed = self.automatic.task
-            result = await asyncio.shield(observed)
-            if self.closed:
-                return
-            self.bridge.publish(await self.bridge._route(result))
+            await self._observe_automatic(observed)
             while not self.closed:
                 # A failed fresh maintenance may start bounded continuation.
                 # This is the existing startup engine, not another new cut.
                 if observed is not self.automatic.task:
                     observed = self.automatic.task
-                    result = await asyncio.shield(observed)
-                    if self.closed:
-                        return
-                    self.bridge.publish(await self.bridge._route(result))
+                    await self._observe_automatic(observed)
                 if self.bridge.status in TERMINAL and "startup" not in self.manager.suspension_reasons:
                     await self.step()
                 elif self.bridge.status == "interrupted_preparation":
