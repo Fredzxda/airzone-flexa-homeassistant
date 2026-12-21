@@ -547,6 +547,9 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             async def save(checkpoint, *, expected):
                 nonlocal preflight_start
                 await original_save(checkpoint, expected=expected)
+                # The executor also saves None when retiring the journal.
+                if checkpoint is None:
+                    return
                 if checkpoint.stage == "prepared" and expected is None:
                     preflight_start = len(self.server.requests)
                     self.server.silent_next.add((3, 0))
