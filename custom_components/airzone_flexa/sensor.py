@@ -54,7 +54,7 @@ class AirzoneDiagnostic(AirzoneEntity, SensorEntity):
     def native_value(self):
         rt = self.runtime
         if self.key == "presence_bitmap":
-            return rt.sample(ZONE_PRESENCE)
+            return rt.diagnostic_presence()
         if self.key == "tacto_losses":
             return rt.presence.tracker.records[self.zone].loss_count
         if self.key == "retry_count":
