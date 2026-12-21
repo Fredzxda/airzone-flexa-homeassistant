@@ -125,6 +125,95 @@ class CancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.suspended)
         self.assertEqual(self.switch.calls, [])
 
+    async def test_pre_cut_mode_timeout_then_success_recovers_once(self):
+        from custom_components.airzone_flexa.command_manager import TransportError
+        recovery = self.setup_real_power()
+        self.manager.retry_delay = 0.001
+        self.manager.suspend(reason="health")
+        self.bus.words[9] = 0
+        original_read = self.bus.read
+        mode_reads = 0
+
+        async def read(address):
+            nonlocal mode_reads
+            if address == 0:
+                mode_reads += 1
+                if mode_reads == 1:
+                    raise TransportError("isolated timeout")
+            return await original_read(address)
+
+        self.bus.read = read
+        original_power = self.switch.set_power
+
+        async def set_power(enabled):
+            await original_power(enabled)
+            if enabled:
+                self.bus.words[9] = 1
+
+        self.switch.set_power = set_power
+        self.assertEqual(await recovery.run(self.settings, approved_mode=4,
+                                            require_all_absent=True), [])
+        self.assertGreaterEqual(mode_reads, 2)
+        self.assertEqual(self.switch.calls, [False, True])
+        self.assertIsNone(self.store.current)
+
+    async def test_pre_cut_reads_exhausted_leave_health_probes_allowed(self):
+        from custom_components.airzone_flexa.command_manager import TransportError
+        from custom_components.airzone_flexa.power import PreparationCancelled
+        for address in (0, 9):
+            with self.subTest(address=address):
+                recovery = self.setup_real_power()
+                self.manager.retry_delay = 0.001
+                self.manager.suspend(reason="health")
+                self.bus.words[9] = 0
+                original_read = self.bus.read
+                attempts = []
+
+                async def read(reg):
+                    if reg == address:
+                        attempts.append(reg)
+                        raise TransportError("no response")
+                    return await original_read(reg)
+
+                self.bus.read = read
+                with self.assertRaisesRegex(PreparationCancelled, f"register {address}"):
+                    await recovery.run(self.settings, approved_mode=4,
+                                       require_all_absent=True)
+                self.assertEqual(len(attempts), 3)
+                self.assertEqual(self.switch.calls, [])
+                self.assertIsNone(self.store.current)
+                self.assertEqual(self.manager.suspension_reasons, {"health"})
+                self.bus.read = original_read
+                probe = await self.manager.execute(9, health_probe=True)
+                self.assertEqual(probe.status, "confirmed")
+                self.assertEqual(probe.value, 0)
+                blocked = await self.manager.execute(0, value=1)
+                self.assertEqual(blocked.status, "suspended")
+
+    async def test_pre_cut_contradiction_never_retried_or_dispatched(self):
+        from custom_components.airzone_flexa.power import PreparationCancelled
+        for address, word in ((0, 1), (9, 1)):
+            with self.subTest(address=address):
+                recovery = self.setup_real_power()
+                self.manager.suspend(reason="health")
+                self.bus.words[9] = 0
+                self.bus.words[address] = word
+                original_read = self.bus.read
+                reads = []
+
+                async def read(reg):
+                    reads.append(reg)
+                    return await original_read(reg)
+
+                self.bus.read = read
+                with self.assertRaises(PreparationCancelled):
+                    await recovery.run(self.settings, approved_mode=4,
+                                       require_all_absent=True)
+                self.assertEqual(reads.count(address), 1)
+                self.assertEqual(self.switch.calls, [])
+                self.assertIsNone(self.store.current)
+                self.assertEqual(self.manager.suspension_reasons, {"health"})
+
     async def test_failed_cancel_keeps_checkpoint(self):
         from custom_components.airzone_flexa.power import PreparationCancelled
         recovery = self.setup_real_power()

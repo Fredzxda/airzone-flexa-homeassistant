@@ -19,5 +19,5 @@
     "modbus-connection[tmodbus]>=4.12.8",
     "tmodbus>=1.1.0"
   ],
-  "version": "0.2.0-dev"
+  "version": "0.2.0-dev.1"
 }

@@ -168,6 +168,19 @@ class DurableRecovery(RecoveryCoordinator):
             if owner is not None:
                 self.manager.end_maintenance(owner, resolved=resolved)
 
+    async def _read_before_cut(self, owner, address):
+        """Bound transient read failures within the existing 30 s reservation.
+
+        No write is attempted; a confirmed contradictory value is returned
+        immediately for the caller to reject. An unconfirmed result is a clean
+        pre-dispatch cancellation, not an interrupted electrical operation.
+        """
+        result = await self.manager.execute(address, owner=owner, timeout=10,
+                                            max_attempts=3)
+        if result.status != "confirmed" or result.value is None:
+            raise PreparationCancelled(f"Unconfirmed pre-cut register {address}")
+        return result.value
+
     async def _operate(self, checkpoint, *, fresh, manual_confirmed=False,
                        require_all_absent=False):
         reservation = None
@@ -219,19 +232,15 @@ class DurableRecovery(RecoveryCoordinator):
                     if fresh and not pending:
                         raise PreparationCancelled("Unexpected switch state before cut")
                     raise RecoveryError("Unexpected power state")
-                # Require live mode confirmation before initiating a new cut.
-                if await self._read(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
-                    if fresh:
-                        raise PreparationCancelled("Operating mode changed before cut")
-                    raise RecoveryError("Operating mode changed")
+                # Retry only unavailable reads, never contradictory evidence.
+                # This is still before any electrical dispatch.
+                if await self._read_before_cut(owner, SYSTEM_MODE) & MODE_MASK != checkpoint.mode:
+                    raise PreparationCancelled("Operating mode changed before cut")
                 if require_all_absent:
                     # An ordinary probe authorized the request, but the
                     # situation may have changed during durable preparation.
                     # Unknown communication is never evidence of absence.
-                    try:
-                        presence = await self._read(owner, ZONE_PRESENCE)
-                    except RecoveryError as err:
-                        raise PreparationCancelled("Absence no longer confirmed") from err
+                    presence = await self._read_before_cut(owner, ZONE_PRESENCE)
                     if presence & self.mask:
                         raise PreparationCancelled("A Tacto returned before cut")
                 checkpoint = await self._advance(checkpoint, "power_started")
