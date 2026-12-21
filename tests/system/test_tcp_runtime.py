@@ -337,6 +337,57 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await journals.checkpoints.load())
             await self.ready(runtime)
 
+    async def test_four_zone_prepared_recovery_retries_post_power_exception_without_second_cut(self):
+        self.config = replace(self.config, zones=(1, 2, 3, 4))
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            checkpoint = RecoveryCheckpoint(self.config.controller_id,
+                self.config.switch_id, 4, settings)
+            await journals.checkpoints.save(checkpoint, expected=None)
+            self.server.presence(())
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.until(lambda: runtime.bridge.status == "interrupted_preparation")
+            runtime.poller.health_interval = .2
+            runtime.guard.stable_after = .1
+            runtime.manager.retry_delay = .01
+            runtime.automatic.delays = (.5,)
+            runtime.prepared_next_probe = 0
+            failures = []
+            original = self.server._respond
+
+            def respond(unit, function, address, argument):
+                if (self.server.power_events == [False, True]
+                        and function == 3 and address == 258 and len(failures) < 3):
+                    failures.append(address)
+                    return bytes((0x83, 3))
+                return original(unit, function, address, argument)
+
+            self.server._respond = respond
+            button = MaintenanceRequest(runtime)
+            await self.until(lambda: button.available and not runtime.startup.lock.locked())
+            states = []
+            unsubscribe = runtime.subscribe(lambda: states.append(runtime.bridge.status))
+            self.addCleanup(unsubscribe)
+            await button.async_press()
+            await self.until(lambda: runtime.bridge.status == "waiting_retry")
+            self.assertEqual(failures, [258] * 3)
+            self.assertEqual((await journals.checkpoints.load()).stage, "power_restored")
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assertFalse(runtime.control_available)
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            await self.ready(runtime)
+            self.assertIn("recovering", states)
+            self.assertIn("waiting_retry", states)
+            self.assertIn("normal", states)
+            self.assertEqual(runtime.automatic.retries, 1)
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assertEqual(self.server.power_events, [False, True])
+            self.assertFalse(await journals.power.pending())
+            self.assertIsNone(await journals.checkpoints.load())
+            self.assert_restored(settings)
+            self.assertFalse(runtime.manager.suspended)
+            self.assertTrue(all(AirzoneZone(runtime, z).available for z in self.config.zones))
+
     async def test_prepared_button_requires_zero_presence_mode_and_switch(self):
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
             journals, settings = await self.electrical_fixture()
