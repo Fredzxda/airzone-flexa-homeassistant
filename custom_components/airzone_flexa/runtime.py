@@ -171,6 +171,8 @@ class AirzoneRuntime:
         self.command_uncertain = {}
         self.command_latest = {}
         self.maintenance_task = None
+        self.prepared_checkpoint = None
+        self.prepared_next_probe = 0.0
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
         self.absence_recovery_blocker = "not_evaluated"
@@ -358,12 +360,99 @@ class AirzoneRuntime:
         except (ValueError, KeyError):
             return None
 
+    async def _eligible_prepared_checkpoint(self):
+        """Read only: exactly one matching, unstarted durable obligation."""
+        if (self.closed or self.power is None or self.guard is None
+                or not binding_valid(self.config)
+                or "startup" not in self.manager.suspension_reasons
+                or self.manager.suspension_reasons - {"startup", "maintenance", "health"}
+                or self.manager.maintenance_owner is not None
+                or self.power.lock.locked()
+                or self.automatic.task is not None and not self.automatic.task.done()):
+            return None
+        await self.inventory.validate()
+        if await self.inventory.global_recovery_active():
+            return None
+        marker = await self.journals.power.raw_marker()
+        incidents = await self.journals.incidents.snapshot()
+        if (marker is None or marker["pending"] or marker.get("incoherent", False)
+                or marker["switch_id"] != self.config.switch_id
+                or incidents["active"] is not None or incidents.get("deferred")
+                or incidents.get("history_loss_review")
+                or await self.journals.legacy.load() is not None):
+            return None
+        checkpoint = await self.journals.checkpoints.load()
+        if (checkpoint is None or checkpoint.stage != "prepared"
+                or checkpoint.controller_id != self.config.controller_id
+                or checkpoint.switch_id != self.config.switch_id
+                or tuple(z.zone for z in checkpoint.settings) != self.config.zones):
+            return None
+        return checkpoint
+
+    async def _probe_prepared_recovery(self):
+        """Passive, owned FC03 checks while all ordinary control stays blocked."""
+        if self.power is None or self.guard is None:
+            return
+        now = self.power.clock()
+        if now < self.prepared_next_probe or self.startup.lock.locked():
+            return
+        self.prepared_checkpoint = None
+        self.prepared_next_probe = now + self.poller.health_interval
+        async with self.startup.lock:
+            if self.bridge.status != "interrupted_preparation":
+                return
+            try:
+                checkpoint = await self._eligible_prepared_checkpoint()
+                self.guard.observe_switch(self.power.clock(), await self.power.switch.state())
+                if checkpoint is None or self.guard.state != "on":
+                    self.guard.invalidate(self.power.clock())
+                    return
+                # Establish exclusive ownership before temporarily removing
+                # startup suspension. Reinstall startup before releasing it.
+                had_maintenance = "maintenance" in self.manager.suspension_reasons
+                owner = self.manager.begin_maintenance()
+                self.manager.resume(reason="startup")
+                try:
+                    await self.manager.drain()
+                    mode = await self.manager.execute(SYSTEM_MODE, owner=owner,
+                        timeout=self.poller.read_timeout, max_attempts=1)
+                    presence = await self.manager.execute(ZONE_PRESENCE, owner=owner,
+                        timeout=self.poller.read_timeout, max_attempts=1)
+                finally:
+                    self.manager.suspend(reason="startup")
+                    self.manager.end_maintenance(owner, resolved=not had_maintenance)
+                self.guard.observe_switch(self.power.clock(), await self.power.switch.state())
+                valid = (mode.status == "confirmed" and mode.value is not None
+                         and mode.value & MODE_MASK == checkpoint.mode
+                         and presence.status == "confirmed" and presence.value is not None
+                         and not presence.value & self.poller.mask)
+                self.guard.observe_probe(self.power.clock(), confirmed=valid)
+                self.guard.tick(self.power.clock(), obligations_clear=valid)
+                if valid and self.guard.can_restart(self.power.clock()):
+                    self.prepared_checkpoint = checkpoint
+            except Exception:
+                self.guard.invalidate(self.power.clock())
+                _LOGGER.debug("Prepared recovery qualification unavailable", exc_info=True)
+
+    def _prepared_button_ready(self):
+        return (self.bridge.status == "interrupted_preparation"
+                and self.prepared_checkpoint is not None
+                and self.guard is not None
+                and self.guard.can_restart(self.power.clock())
+                and "startup" in self.manager.suspension_reasons
+                and not self.manager.suspension_reasons - {"startup", "maintenance", "health"}
+                and not self.power.lock.locked())
+
     @property
     def maintenance_available(self):
         if (not self.started or self.closed or not binding_valid(self.config)
-                or self.bridge is None or self.bridge.status != "normal"
+                or self.bridge is None
                 or self.maintenance_task is not None and not self.maintenance_task.done()
                 or self.manager.maintenance_owner is not None):
+            return False
+        if self.bridge.status == "interrupted_preparation":
+            return self._prepared_button_ready()
+        if self.bridge.status != "normal":
             return False
         if not self.control_available:
             return self._manual_absence_snapshot() is not None
@@ -379,6 +468,17 @@ class AirzoneRuntime:
         if not self.maintenance_available or self.startup.lock.locked():
             raise HomeAssistantError("Airzone maintenance not currently authorized")
         async with self.startup.lock:
+            if self.bridge.status == "interrupted_preparation":
+                checkpoint = await self._eligible_prepared_checkpoint()
+                if (checkpoint is None or checkpoint != self.prepared_checkpoint
+                        or not self.maintenance_available or self.manager.pending):
+                    raise HomeAssistantError("Prepared recovery authorization changed")
+                self.prepared_checkpoint = None
+                self.bridge.publish("recovering")
+                self.maintenance_task = asyncio.create_task(
+                    self._perform_prepared_maintenance(checkpoint))
+                self.publish_state()
+                return
             absent = self.manager.suspension_reasons == {"health"}
             if not await self._obligations_clear(allow_health=absent):
                 raise HomeAssistantError("Unresolved Airzone recovery obligation")
@@ -404,6 +504,39 @@ class AirzoneRuntime:
                 self._perform_maintenance(mode, settings, require_all_absent=absent,
                                           explicit_absence=absent))
         self.publish_state()
+
+    async def _perform_prepared_maintenance(self, checkpoint):
+        """Explicit button only; reuse the checkpoint, never clear it on load."""
+        try:
+            async with self.startup.lock:
+                if (await self._eligible_prepared_checkpoint() != checkpoint
+                        or not self.guard.can_restart(self.power.clock())):
+                    raise HomeAssistantError("Prepared recovery evidence changed")
+                if await self.power.switch.state() != "on":
+                    raise HomeAssistantError("Power switch not on")
+                # Health suspension blocks all ordinary commands while the
+                # durable engine establishes its own exclusive maintenance.
+                self.manager.suspend(reason="health")
+                self.manager.resume(reason="startup")
+                failures = await self.recovery.retry_prepared(
+                    checkpoint=checkpoint, confirmed=True)
+                if failures:
+                    raise HomeAssistantError("Airzone restoration incomplete")
+                self.manager.resume(reason="health")
+                marker = await self.journals.power.raw_marker()
+                self.bridge.publish("degraded" if marker and marker.get("incoherent")
+                                    else "normal")
+        except Exception:
+            _LOGGER.warning("Explicit prepared recovery did not complete", exc_info=True)
+            async with self.startup.lock:
+                self.manager.suspend(reason="startup")
+                self.prepared_checkpoint = None
+                self.prepared_next_probe = 0
+                if not self.closed:
+                    self.automatic.start()
+        finally:
+            if not self.closed:
+                self.publish_state()
 
     async def _consider_absence_recovery(self):
         def blocked(reason):
@@ -643,6 +776,8 @@ class AirzoneRuntime:
                     self.bridge.publish(await self.bridge._route(result))
                 if self.bridge.status in TERMINAL and "startup" not in self.manager.suspension_reasons:
                     await self.step()
+                elif self.bridge.status == "interrupted_preparation":
+                    await self._probe_prepared_recovery()
                 self.publish_state()
                 await asyncio.sleep(self.poll_interval)
         except asyncio.CancelledError:

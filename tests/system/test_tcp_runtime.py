@@ -308,6 +308,64 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.server.words[base + 1], z.minimum)
             self.assertEqual(self.server.words[base + 2], z.maximum)
 
+    async def test_prepared_checkpoint_after_restart_can_be_recovered_by_button(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            checkpoint = RecoveryCheckpoint(self.config.controller_id,
+                self.config.switch_id, 4, settings)
+            await journals.checkpoints.save(checkpoint, expected=None)
+            self.server.presence(())
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.until(lambda: runtime.bridge.status == "interrupted_preparation")
+            runtime.poller.health_interval = .2
+            runtime.guard.stable_after = .1
+            runtime.prepared_next_probe = 0
+            button = MaintenanceRequest(runtime)
+            await self.until(lambda: button.available and not runtime.startup.lock.locked())
+            self.assertEqual(self.electrical_calls, [])
+            self.assertFalse(runtime.control_available)
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            await button.async_press()
+            self.assertFalse(button.available)
+            async with asyncio.timeout(30):
+                await asyncio.shield(runtime.maintenance_task)
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assertEqual(self.electrical_evidence[0][2], checkpoint.advance("power_started"))
+            self.assert_restored(settings)
+            self.assertFalse(await journals.power.pending())
+            self.assertIsNone(await journals.checkpoints.load())
+            await self.ready(runtime)
+
+    async def test_prepared_button_requires_zero_presence_mode_and_switch(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            checkpoint = RecoveryCheckpoint(self.config.controller_id,
+                self.config.switch_id, 4, settings)
+            await journals.checkpoints.save(checkpoint, expected=None)
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.until(lambda: runtime.bridge.status == "interrupted_preparation")
+            runtime.poller.health_interval = .2
+            runtime.guard.stable_after = .1
+            runtime.prepared_next_probe = 0
+            button = MaintenanceRequest(runtime)
+            await asyncio.sleep(.6)
+            self.assertFalse(button.available)  # all zones returned
+            self.server.presence(())
+            self.server.words[0] = 1
+            await asyncio.sleep(.6)
+            self.assertFalse(button.available)  # contradictory mode
+            self.server.words[0] = 4
+            self.hass.states.async_set(self.config.switch_id, "unavailable")
+            await asyncio.sleep(.6)
+            self.assertFalse(button.available)  # unqualified switch
+            with self.assertRaises(HomeAssistantError):
+                await button.async_press()
+            self.assertEqual(self.electrical_calls, [])
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            self.assertFalse(runtime.control_available)
+
     async def test_real_switch_service_fresh_recovery_and_six_zone_restoration(self):
         journals, settings = await self.electrical_fixture()
         runtime = await self.runtime(provision=False, electrical=True)

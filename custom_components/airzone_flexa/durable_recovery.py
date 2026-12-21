@@ -130,6 +130,22 @@ class DurableRecovery(RecoveryCoordinator):
     async def resume(self):
         return await self._operate(None, fresh=False)
 
+    async def retry_prepared(self, *, checkpoint, confirmed=False):
+        """Explicit new authorization of an intact pre-dispatch checkpoint.
+
+        Never use startup continuation to issue OFF. Retain the saved
+        settings and identity, require live absence and the same mode,
+        and use a new qualified electrical reservation.
+        """
+        if (confirmed is not True or not isinstance(self.power, PowerController)
+                or checkpoint is None or checkpoint.stage != "prepared"
+                or checkpoint.controller_id != self.controller_id
+                or checkpoint.switch_id != self.switch_id
+                or tuple(z.zone for z in checkpoint.settings) != self.zones):
+            raise RecoveryError("Explicit matching prepared checkpoint required")
+        return await self._operate(checkpoint, fresh=False, retry_prepared=True,
+                                   require_all_absent=True)
+
     async def resume_after_unconfirmed_power(self, *, expected):
         """Startup-only handoff after an ON restoration attempt has ended."""
         if not isinstance(self.power, PowerController) or self.power.switch_health is None:
@@ -182,9 +198,9 @@ class DurableRecovery(RecoveryCoordinator):
         return result.value
 
     async def _operate(self, checkpoint, *, fresh, manual_confirmed=False,
-                       require_all_absent=False):
+                       require_all_absent=False, retry_prepared=False):
         reservation = None
-        if fresh and isinstance(self.power, PowerController):
+        if (fresh or retry_prepared) and isinstance(self.power, PowerController):
             reservation = self.power.reserve_restart()
         try:
             owner = self.manager.begin_maintenance()
@@ -206,6 +222,8 @@ class DurableRecovery(RecoveryCoordinator):
             else:
                 if manual_confirmed and (saved is None or checkpoint != saved):
                     raise RecoveryError("Stale manual confirmation")
+                if retry_prepared and (saved != checkpoint or pending):
+                    raise RecoveryError("Prepared checkpoint or power evidence changed")
                 checkpoint = saved
                 if checkpoint is None:
                     if pending:
@@ -226,10 +244,10 @@ class DurableRecovery(RecoveryCoordinator):
                 elif manual_confirmed:
                     raise RecoveryError("Manual restoration already confirmed")
             elif checkpoint.stage == "prepared":
-                if not fresh:
+                if not (fresh or retry_prepared):
                     raise RecoveryError("Interrupted preparation requires explicit resolution")
                 if pending or await self.power.switch.state() != "on":
-                    if fresh and not pending:
+                    if (fresh or retry_prepared) and not pending:
                         raise PreparationCancelled("Unexpected switch state before cut")
                     raise RecoveryError("Unexpected power state")
                 # Retry only unavailable reads, never contradictory evidence.
