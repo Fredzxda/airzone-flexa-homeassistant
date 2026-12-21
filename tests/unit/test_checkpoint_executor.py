@@ -90,3 +90,51 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.current, checkpoint)
         self.assertEqual(bus.words[259], 300)
         self.assertEqual(bus.words[256], 0)
+
+    async def test_stage_verification_retries_transient_read(self):
+        checkpoint = RecoveryCheckpoint("c", "s", 4,
+            (ZoneSettings(1, 180, 300, 220, 4),), "verify")
+        bus = Bus()
+        original = bus.read
+        reads = []
+        async def read(address):
+            if address == 259:
+                reads.append(address)
+                if len(reads) == 1:
+                    raise TransportError("Transient failure")
+            return await original(address)
+        bus.read = read
+        manager = CommandManager(bus, retry_delay=.001)
+        owner = manager.begin_maintenance()
+        store = Store(checkpoint)
+        async def validate(checkpoint, owner):
+            pass
+        executor = CheckpointExecutor(MaintenanceExecutor(manager, None),
+                                      store, validate, stage_presence=True)
+        self.assertEqual(await executor.run(checkpoint, owner=owner), [])
+        self.assertEqual(reads, [259, 259])
+        self.assertIsNone(executor.last_failure)
+        self.assertIsNone(store.current)
+
+    async def test_stage_verification_exhaustion_exposes_failure_without_retiring(self):
+        checkpoint = RecoveryCheckpoint("c", "s", 4,
+            (ZoneSettings(1, 180, 300, 220, 4),), "verify")
+        bus = Bus()
+        original = bus.read
+        async def read(address):
+            if address == 259:
+                raise TransportError("Persistent failure")
+            return await original(address)
+        bus.read = read
+        manager = CommandManager(bus, retry_delay=.001)
+        owner = manager.begin_maintenance()
+        store = Store(checkpoint)
+        async def validate(checkpoint, owner):
+            pass
+        executor = CheckpointExecutor(MaintenanceExecutor(manager, None),
+                                      store, validate, stage_presence=True)
+        failures = await executor.run(checkpoint, owner=owner)
+        self.assertEqual([f.status for f in failures], ["verification_unavailable"])
+        self.assertEqual(executor.last_failure, {"stage": "verify", "address": 259,
+                                                "status": "verification_unavailable"})
+        self.assertEqual(store.current, checkpoint)

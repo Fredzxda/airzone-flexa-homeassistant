@@ -512,6 +512,35 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.electrical_calls, [])
             self.assertFalse(fresh.manager.suspended)
 
+    async def test_four_zone_resume_limits_presence_reads_on_real_tcp(self):
+        self.config = replace(self.config, zones=(1, 2, 3, 4))
+        journals, settings = await self.electrical_fixture()
+        checkpoint = RecoveryCheckpoint(self.config.controller_id,
+            self.config.switch_id, 4, settings)
+        await journals.checkpoints.save(checkpoint, expected=None)
+        started = checkpoint.advance("power_started")
+        await journals.checkpoints.save(started, expected=checkpoint)
+        restored = started.advance("power_restored")
+        await journals.checkpoints.save(restored, expected=started)
+        self.server.presence(self.config.zones)
+        for z in self.config.zones:
+            self.server.words[z * 256 + 3] = 230
+            self.server.words[z * 256] &= ~5
+        runtime = await self.runtime(provision=False, electrical=True)
+        await runtime.automatic.task
+        # The scheduler can begin ordinary polling immediately after recovery.
+        # Count only requests up to the final validation of the last zone limit.
+        requests = self.server.requests
+        last_limit = max(i for i, request in enumerate(requests)
+                         if request.function == 3 and request.address == 1026
+                         and request.argument == 1)
+        self.assertEqual(sum(r.function == 3 and r.address == 9
+                             for r in requests[:last_limit+1]), 8)
+        self.assert_restored(settings)
+        self.assertEqual(self.electrical_calls, [])
+        self.assertIsNone(await journals.checkpoints.load())
+        await self.ready(runtime)
+
     async def test_prepared_button_requires_zero_presence_mode_and_switch(self):
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
             journals, settings = await self.electrical_fixture()

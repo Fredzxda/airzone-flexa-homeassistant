@@ -11,6 +11,7 @@ class CheckpointExecutor:
         self.store = store
         self.validate = validate
         self.stage_presence = stage_presence
+        self.last_failure = None
 
     async def _batch(self, checkpoint, owner, writes):
         if not self.stage_presence:
@@ -19,10 +20,15 @@ class CheckpointExecutor:
             await self.validate(checkpoint, owner)
             if await self.store.load() != checkpoint:
                 raise RuntimeError("Checkpoint changed")
-        return await self.executor._batch(owner, writes, revalidate=revalidate)
+        failures = await self.executor._batch(owner, writes, revalidate=revalidate)
+        if failures:
+            self.last_failure = {"stage": checkpoint.stage, "address": failures[-1].address,
+                                 "status": failures[-1].status}
+        return failures
 
     async def run(self, checkpoint, *, owner):
         """Caller owns maintenance and reconciles power before entering."""
+        self.last_failure = None
         manager = self.executor.manager
         if owner is None or owner is not manager.maintenance_owner:
             raise RuntimeError("Exclusive maintenance required")
@@ -69,6 +75,7 @@ class CheckpointExecutor:
         if not failures:
             await self.validate(checkpoint, owner)
             await self.store.save(None, expected=checkpoint)
+            self.last_failure = None
         return failures
 
     async def _verify(self, checkpoint, owner, writes):
@@ -77,7 +84,7 @@ class CheckpointExecutor:
         for write in writes:
             result = await self.executor.manager.execute(
                 write.address, presence_mask=0 if self.stage_presence else write.presence,
-                timeout=self.executor.timeout, max_attempts=1, owner=owner)
+                timeout=self.executor.timeout, max_attempts=3 if self.stage_presence else 1, owner=owner)
             observed = None if result.value is None else result.value & write.mask
             expected = write.value & write.mask
             if result.status != "confirmed" or observed is None:
@@ -87,8 +94,12 @@ class CheckpointExecutor:
                         raise RuntimeError("Checkpoint changed")
                 failures.append(Failure(write.address, expected, observed,
                                         "verification_unavailable"))
+                self.last_failure = {"stage": checkpoint.stage, "address": write.address,
+                                     "status": "verification_unavailable"}
             elif observed != expected:
                 failures.append(Failure(write.address, expected, observed,
                                         "verification_mismatch"))
                 mismatches.append(write)
+                self.last_failure = {"stage": checkpoint.stage, "address": write.address,
+                                     "status": "verification_mismatch"}
         return failures, mismatches

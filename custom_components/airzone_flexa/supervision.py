@@ -77,25 +77,39 @@ class TransitionNotifications:
         if self.service and self.task is None:
             self.task = asyncio.create_task(self._run())
 
-    def _emit(self, message, french):
+    def _emit(self, message, french, *, tag=None):
         if self.task is None:
             return
         if getattr(self.hass.config, "language", "en").split("-")[0] == "fr":
             message = french
         try:
-            self.queue.put_nowait(message)
+            self.queue.put_nowait((message, tag))
         except asyncio.QueueFull:
             _LOGGER.warning("Airzone notification queue full; dropping notification")
 
     def observe(self, runtime):
         status = runtime.bridge.status if runtime.bridge else None
         if status is not None and status != self.last_status:
-            if status not in ("normal", "degraded"):
+            transient = {"recovering", "waiting_retry"}
+            terminal = {"normal", "degraded"}
+            if status in transient:
+                if self.last_status not in transient:
+                    self._emit("Automatic recovery in progress. No action required.",
+                               "Récupération automatique en cours. Aucune intervention nécessaire.",
+                               tag="airzone_flexa_recovery")
+            elif status not in terminal:
                 self._emit("Recovery requires attention (" + status + "). Open Home Assistant Repairs.",
-                           "Une intervention Airzone est nécessaire (" + status + "). Ouvrez Réparations dans Home Assistant.")
-            elif self.last_status is not None and self.last_status not in ("normal", "degraded"):
-                self._emit("Recovery completed. Control resumed (" + status + ").",
-                           "Récupération terminée. Pilotage rétabli (" + ("normal" if status == "normal" else "dégradé") + ").")
+                           "Une intervention Airzone est nécessaire (" + status + "). Ouvrez Réparations dans Home Assistant.",
+                           tag="airzone_flexa_recovery")
+            elif self.last_status is not None and self.last_status not in terminal:
+                if status == "degraded":
+                    self._emit("Control restored; electrical protection degraded.",
+                               "Pilotage rétabli ; protection électrique dégradée.",
+                               tag="airzone_flexa_recovery")
+                else:
+                    self._emit("Recovery completed. Control resumed.",
+                               "Récupération terminée. Pilotage rétabli.",
+                               tag="airzone_flexa_recovery")
             self.last_status = status
         tripped = runtime.poller.health.tripped
         if tripped != self.last_tripped:
@@ -125,11 +139,13 @@ class TransitionNotifications:
     async def _run(self):
         domain, service = self.service.split(".", 1)
         while True:
-            message = await self.queue.get()
+            message, tag = await self.queue.get()
             try:
                 async with asyncio.timeout(10):
-                    await self.hass.services.async_call(domain, service,
-                        {"title": "Airzone Flexa", "message": message}, blocking=True)
+                    payload = {"title": "Airzone Flexa", "message": message}
+                    if tag is not None:
+                        payload["data"] = {"tag": tag}
+                    await self.hass.services.async_call(domain, service, payload, blocking=True)
             except Exception:
                 _LOGGER.warning("Airzone mobile notification could not be delivered")
             finally:
