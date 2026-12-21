@@ -37,7 +37,7 @@ class RecoveryCoordinator:
     async def _read(self, owner, address, mask=0):
         result = await self.manager.execute(address, owner=owner,
                                             presence_mask=mask, timeout=12,
-                                            max_attempts=1)
+                                            max_attempts=3)
         if result.status == "expired":
             raise TemporaryRecoveryError(f"Unconfirmed register {address}")
         if result.status != "confirmed" or result.value is None:
