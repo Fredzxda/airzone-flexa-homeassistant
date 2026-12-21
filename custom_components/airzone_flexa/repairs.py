@@ -15,6 +15,7 @@ from homeassistant.helpers import issue_registry as ir
 from .incident_journal_repair import IncidentJournalRepair
 from .inventory_repair import InventoryRepair
 from .repair_settings import RepairError
+from .retry_fault import TransientRecoveryFailure
 from .conflicting_settings_repair import ConflictingSettingsRepair
 from .missing_settings_repair import MissingSettingsRepair
 from .settings_repair_flow import SettingsRepairFlow
@@ -217,8 +218,14 @@ class RepairsBridge:
             if status in RETRY:
                 if not isinstance(preview, RetryPreview):
                     raise RepairError("Missing retry preview")
-                result = await self.startup.retry(expected_attempt=preview.attempt_id,
-                    expected_epoch=preview.maintenance_epoch)
+                try:
+                    result = await self.startup.retry(expected_attempt=preview.attempt_id,
+                        expected_epoch=preview.maintenance_epoch)
+                except TransientRecoveryFailure:
+                    # Keep the durable obligation and expose a fresh retry
+                    # rather than leaving a stale confirmation in the UI.
+                    self.publish("temporary_failure", rotate=True)
+                    return True
                 if result == "retry_superseded":
                     raise RepairError("Retry preview superseded")
             elif status in MANUAL:
