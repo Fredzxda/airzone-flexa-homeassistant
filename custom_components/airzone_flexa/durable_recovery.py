@@ -17,7 +17,8 @@ class DurableRecovery(RecoveryCoordinator):
         self.power_journal = power_journal
         self.controller_id = controller_id
         self.switch_id = switch_id
-        self.registers = CheckpointExecutor(executor, store, self.validate)
+        self.registers = CheckpointExecutor(executor, store, self.validate,
+                                            stage_presence=True)
 
     async def validate(self, checkpoint, owner):
         if await self.power_journal.pending():
@@ -33,8 +34,7 @@ class DurableRecovery(RecoveryCoordinator):
             raise RecoveryError("Operating mode changed")
         for zone in checkpoint.settings:
             for offset, expected in ((ZONE_MIN, zone.minimum), (ZONE_MAX, zone.maximum)):
-                if await self._read(owner, zone_address(zone.zone, offset),
-                                    presence_mask((zone.zone,))) != expected:
+                if await self._read(owner, zone_address(zone.zone, offset)) != expected:
                     raise RecoveryError("Zone limits changed")
 
     async def _restore_degraded(self, checkpoint, owner):

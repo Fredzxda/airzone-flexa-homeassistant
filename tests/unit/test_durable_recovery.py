@@ -146,6 +146,76 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.current.stage, "minimum")
         self.assertTrue(self.manager.suspended)
 
+    async def test_four_zone_recovery_reads_presence_once_per_boundary(self):
+        recovery = self.setup_recovery("power_restored")
+        self.settings = tuple(ZoneSettings(z, 180, 300, 220, 4)
+                              for z in range(1, 5))
+        self.store.current = RecoveryCheckpoint("c", "s", 4, self.settings,
+                                                "power_restored")
+        recovery.zones = (1, 2, 3, 4)
+        recovery.mask = 15
+        self.bus.words[9] = 15
+        for z in recovery.zones:
+            self.bus.words.update({256*z: 0, 256*z+1: 180,
+                                   256*z+2: 300, 256*z+3: 230})
+        reads = []
+        original = self.bus.read
+        async def read(address):
+            reads.append(address)
+            return await original(address)
+        self.bus.read = read
+        self.assertEqual(await recovery.resume(), [])
+        self.assertEqual(reads.count(9), 8)
+        self.assertIsNone(self.store.current)
+        self.assertEqual(self.power.cuts, 0)
+        self.assertFalse(self.manager.suspended)
+        for z in recovery.zones:
+            self.assertEqual(self.bus.words[256*z+3], 220)
+            self.assertEqual(self.bus.words[256*z] & 5, 4)
+
+    async def test_zone_loss_on_failed_stage_operation_stops_remaining_writes(self):
+        from custom_components.airzone_flexa.command_manager import TransportError
+        from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
+        recovery = self.setup_recovery("minimum")
+        self.settings = tuple(ZoneSettings(z, 180, 300, 220, 4)
+                              for z in (1, 2))
+        self.store.current = RecoveryCheckpoint("c", "s", 4, self.settings, "minimum")
+        recovery.zones = (1, 2)
+        recovery.mask = 3
+        self.bus.words.update({9: 3, 512: 4, 513: 180, 514: 300, 515: 220})
+        original = self.bus.read
+        async def read(address):
+            if address == 259:
+                self.bus.words[9] = 2
+                raise TransportError("Tacto lost during stage")
+            return await original(address)
+        self.bus.read = read
+        writes = []
+        original_write = self.bus.write
+        async def write(address, value):
+            writes.append(address)
+            await original_write(address, value)
+        self.bus.write = write
+        with self.assertRaises(TemporaryRecoveryError):
+            await recovery.resume()
+        self.assertEqual(writes, [])
+        self.assertEqual(self.store.current.stage, "minimum")
+        self.assertTrue(self.manager.suspended)
+        self.assertEqual(self.power.cuts, 0)
+
+    async def test_zone_loss_between_stages_keeps_checkpoint(self):
+        from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
+        recovery = self.setup_recovery("minimum")
+        async def sleep(seconds):
+            self.bus.words[9] = 0
+        recovery.executor.sleep = sleep
+        with self.assertRaises(TemporaryRecoveryError):
+            await recovery.resume()
+        self.assertEqual(self.store.current.stage, "minimum")
+        self.assertEqual(self.bus.words[259], 180)
+        self.assertTrue(self.manager.suspended)
+        self.assertEqual(self.power.cuts, 0)
+
 
 class CancellationTests(unittest.IsolatedAsyncioTestCase):
     setup_recovery = DurableTests.setup_recovery

@@ -6,10 +6,20 @@ from .registers import ZONE_TARGET, ZONE_STATE
 
 
 class CheckpointExecutor:
-    def __init__(self, executor, store, validate):
+    def __init__(self, executor, store, validate, *, stage_presence=False):
         self.executor = executor
         self.store = store
         self.validate = validate
+        self.stage_presence = stage_presence
+
+    async def _batch(self, checkpoint, owner, writes):
+        if not self.stage_presence:
+            return await self.executor._batch(owner, writes)
+        async def revalidate():
+            await self.validate(checkpoint, owner)
+            if await self.store.load() != checkpoint:
+                raise RuntimeError("Checkpoint changed")
+        return await self.executor._batch(owner, writes, revalidate=revalidate)
 
     async def run(self, checkpoint, *, owner):
         """Caller owns maintenance and reconciles power before entering."""
@@ -28,7 +38,7 @@ class CheckpointExecutor:
                 next_checkpoint = checkpoint.advance(stage.name)
                 await self.store.save(next_checkpoint, expected=checkpoint)
                 checkpoint = next_checkpoint
-            failures = await self.executor._batch(owner, stage.writes)
+            failures = await self._batch(checkpoint, owner, stage.writes)
             if failures:
                 return failures
             if stage.settle_seconds:
@@ -39,7 +49,7 @@ class CheckpointExecutor:
             await self.store.save(next_checkpoint, expected=checkpoint)
             checkpoint = next_checkpoint
         writes = restoration_writes(checkpoint.settings)
-        failures, mismatches = await self._verify(owner, writes)
+        failures, mismatches = await self._verify(checkpoint, owner, writes)
         if failures and len(mismatches) == len(failures):
             # All final reads succeeded. Correct only confirmed discrepancies,
             # with targets before states, and at most one corrective pass.
@@ -51,26 +61,30 @@ class CheckpointExecutor:
                 await self.validate(checkpoint, owner)
                 if await self.store.load() != checkpoint:
                     raise RuntimeError("Checkpoint changed")
-                failures = await self.executor._batch(owner, group)
+                failures = await self._batch(checkpoint, owner, group)
                 if failures:
                     return failures
             await self.validate(checkpoint, owner)
-            failures, _ = await self._verify(owner, writes)
+            failures, _ = await self._verify(checkpoint, owner, writes)
         if not failures:
             await self.validate(checkpoint, owner)
             await self.store.save(None, expected=checkpoint)
         return failures
 
-    async def _verify(self, owner, writes):
+    async def _verify(self, checkpoint, owner, writes):
         failures = []
         mismatches = []
         for write in writes:
             result = await self.executor.manager.execute(
-                write.address, presence_mask=write.presence,
+                write.address, presence_mask=0 if self.stage_presence else write.presence,
                 timeout=self.executor.timeout, max_attempts=1, owner=owner)
             observed = None if result.value is None else result.value & write.mask
             expected = write.value & write.mask
             if result.status != "confirmed" or observed is None:
+                if self.stage_presence:
+                    await self.validate(checkpoint, owner)
+                    if await self.store.load() != checkpoint:
+                        raise RuntimeError("Checkpoint changed")
                 failures.append(Failure(write.address, expected, observed,
                                         "verification_unavailable"))
             elif observed != expected:
