@@ -91,7 +91,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bus.words[259], 300)
         self.assertEqual(bus.words[256], 0)
 
-    async def test_stage_verification_retries_transient_read(self):
+    async def test_stage_verification_transient_read_requires_distinct_resume(self):
         checkpoint = RecoveryCheckpoint("c", "s", 4,
             (ZoneSettings(1, 180, 300, 220, 4),), "verify")
         bus = Bus()
@@ -111,6 +111,12 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             pass
         executor = CheckpointExecutor(MaintenanceExecutor(manager, None),
                                       store, validate, stage_presence=True)
+        failures = await executor.run(checkpoint, owner=owner)
+        self.assertEqual([f.status for f in failures], ["verification_unavailable"])
+        self.assertEqual(reads, [259])
+        self.assertEqual(store.current, checkpoint)
+        self.assertEqual(executor.last_failure, {"stage": "verify", "address": 259,
+                                                "status": "verification_unavailable"})
         self.assertEqual(await executor.run(checkpoint, owner=owner), [])
         self.assertEqual(reads, [259, 259])
         self.assertIsNone(executor.last_failure)

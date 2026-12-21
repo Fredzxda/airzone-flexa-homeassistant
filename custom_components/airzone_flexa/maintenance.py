@@ -24,7 +24,7 @@ class MaintenanceExecutor:
         self.timeout = timeout
         self.sleep = sleep
 
-    async def _batch(self, owner, writes, *, revalidate=None):
+    async def _batch(self, owner, writes):
         pending = list(writes)
         failures = []
         for attempt in range(self.rounds):
@@ -33,13 +33,9 @@ class MaintenanceExecutor:
             for write in pending:
                 result = await self.manager.execute(
                     write.address, value=write.value, mask=write.mask,
-                    presence_mask=write.presence if revalidate is None else 0,
-                    timeout=self.timeout, max_attempts=1, owner=owner)
+                    presence_mask=write.presence, timeout=self.timeout,
+                    max_attempts=1, owner=owner)
                 if result.status != "confirmed":
-                    # Never proceed after a failed transfer without fresh
-                    # stage-wide evidence in the durable recovery path.
-                    if revalidate is not None:
-                        await revalidate()
                     remaining.append(write)
                     failures.append(Failure(write.address, write.value & write.mask,
                                             None if result.value is None else result.value & write.mask,
@@ -49,8 +45,6 @@ class MaintenanceExecutor:
                 break
             if attempt + 1 < self.rounds:
                 await self.sleep(5)
-                if revalidate is not None:
-                    await revalidate()
         return failures
 
     async def _compensate(self, owner, settings):

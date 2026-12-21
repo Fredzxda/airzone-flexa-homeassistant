@@ -535,7 +535,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
                          if request.function == 3 and request.address == 1026
                          and request.argument == 1)
         self.assertEqual(sum(r.function == 3 and r.address == 9
-                             for r in requests[:last_limit+1]), 8)
+                             for r in requests[:last_limit+1]), 28)
         self.assert_restored(settings)
         self.assertEqual(self.electrical_calls, [])
         self.assertIsNone(await journals.checkpoints.load())

@@ -146,7 +146,7 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.current.stage, "minimum")
         self.assertTrue(self.manager.suspended)
 
-    async def test_four_zone_recovery_reads_presence_once_per_boundary(self):
+    async def test_four_zone_recovery_reads_presence_only_at_boundaries_and_writes(self):
         recovery = self.setup_recovery("power_restored")
         self.settings = tuple(ZoneSettings(z, 180, 300, 220, 4)
                               for z in range(1, 5))
@@ -165,7 +165,7 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
             return await original(address)
         self.bus.read = read
         self.assertEqual(await recovery.resume(), [])
-        self.assertEqual(reads.count(9), 8)
+        self.assertEqual(reads.count(9), 28)
         self.assertIsNone(self.store.current)
         self.assertEqual(self.power.cuts, 0)
         self.assertFalse(self.manager.suspended)
@@ -173,7 +173,7 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.bus.words[256*z+3], 220)
             self.assertEqual(self.bus.words[256*z] & 5, 4)
 
-    async def test_zone_loss_on_failed_stage_operation_stops_remaining_writes(self):
+    async def test_zone_loss_on_failed_stage_operation_blocks_absent_zone_writes(self):
         from custom_components.airzone_flexa.command_manager import TransportError
         from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
         recovery = self.setup_recovery("minimum")
@@ -196,9 +196,11 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
             writes.append(address)
             await original_write(address, value)
         self.bus.write = write
-        with self.assertRaises(TemporaryRecoveryError):
-            await recovery.resume()
-        self.assertEqual(writes, [])
+        failures = await recovery.resume()
+        self.assertEqual([f.address for f in failures], [259])
+        # Zone 1 vanished, zone 2 is still present and can be restored.
+        self.assertNotIn(259, writes)
+        self.assertIn(515, writes)
         self.assertEqual(self.store.current.stage, "minimum")
         self.assertTrue(self.manager.suspended)
         self.assertEqual(self.power.cuts, 0)

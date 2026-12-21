@@ -14,13 +14,9 @@ class CheckpointExecutor:
         self.last_failure = None
 
     async def _batch(self, checkpoint, owner, writes):
-        if not self.stage_presence:
-            return await self.executor._batch(owner, writes)
-        async def revalidate():
-            await self.validate(checkpoint, owner)
-            if await self.store.load() != checkpoint:
-                raise RuntimeError("Checkpoint changed")
-        failures = await self.executor._batch(owner, writes, revalidate=revalidate)
+        # Per-operation presence gates remain mandatory for writes. They
+        # detect Tacto loss even when the central controller still accepts FC06.
+        failures = await self.executor._batch(owner, writes)
         if failures:
             self.last_failure = {"stage": checkpoint.stage, "address": failures[-1].address,
                                  "status": failures[-1].status}
@@ -84,14 +80,10 @@ class CheckpointExecutor:
         for write in writes:
             result = await self.executor.manager.execute(
                 write.address, presence_mask=0 if self.stage_presence else write.presence,
-                timeout=self.executor.timeout, max_attempts=3 if self.stage_presence else 1, owner=owner)
+                timeout=self.executor.timeout, max_attempts=1, owner=owner)
             observed = None if result.value is None else result.value & write.mask
             expected = write.value & write.mask
             if result.status != "confirmed" or observed is None:
-                if self.stage_presence:
-                    await self.validate(checkpoint, owner)
-                    if await self.store.load() != checkpoint:
-                        raise RuntimeError("Checkpoint changed")
                 failures.append(Failure(write.address, expected, observed,
                                         "verification_unavailable"))
                 self.last_failure = {"stage": checkpoint.stage, "address": write.address,
