@@ -106,3 +106,42 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         transport.fail.clear()
         self.assertEqual((await tasks[5]).status, "confirmed")
         self.assertTrue(all(transport.words[address] == 220 for address in addresses))
+
+    async def test_blocked_supervision_preserves_epoch_and_protection(self):
+        transport = FakeTransport()
+        transport.words[0] = 4
+        manager = CommandManager(transport)
+        manager.suspend(reason="startup")
+        epoch = manager.maintenance_epoch
+        for address, expected in ((0, 4), (9, 15)):
+            result = await manager.execute(address, blocked_probe=True, max_attempts=1)
+            self.assertEqual((result.status, result.value), ("confirmed", expected))
+        self.assertEqual(manager.maintenance_epoch, epoch)
+        self.assertEqual(manager.suspension_reasons, {"startup"})
+        self.assertEqual(manager.statistics.snapshot()["operations"]["read.success"], 2)
+        self.assertEqual((await manager.execute(256, value=4)).status, "suspended")
+        self.assertEqual(transport.writes, [])
+
+    async def test_blocked_supervision_rejects_writes_and_other_registers(self):
+        manager = CommandManager(FakeTransport())
+        manager.suspend(reason="startup")
+        for kwargs in ({"address": 0, "value": 4}, {"address": 258},
+                       {"address": 0, "count": 2}, {"address": 9, "presence_mask": 1},
+                       {"address": 9, "health_probe": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                await manager.execute(blocked_probe=True, max_attempts=1, **kwargs)
+        self.assertEqual(manager.statistics.snapshot()["operations"], {})
+
+    async def test_blocked_supervision_refuses_active_owner_and_other_suspensions(self):
+        manager = CommandManager(FakeTransport())
+        self.assertEqual((await manager.execute(9, blocked_probe=True,
+                         max_attempts=1)).status, "suspended")
+        manager.suspend(reason="startup")
+        owner = manager.begin_maintenance()
+        self.assertEqual((await manager.execute(9, blocked_probe=True,
+                         max_attempts=1)).status, "suspended")
+        manager.end_maintenance(owner, resolved=True)
+        manager.suspend(reason="manual")
+        self.assertEqual((await manager.execute(9, blocked_probe=True,
+                         max_attempts=1)).status, "suspended")
+        self.assertEqual(manager.statistics.snapshot()["operations"], {})

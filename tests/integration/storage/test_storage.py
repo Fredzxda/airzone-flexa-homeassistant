@@ -1863,6 +1863,51 @@ class RealStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(ir.async_get(bridge.hass).async_get_issue("airzone_flexa", bridge.issue_id))
         await bridge.close()
 
+    async def test_native_transient_retry_rotates_issue_and_old_flow_is_refused(self):
+        from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
+        await self.provision_inventory()
+        await self.seed_checkpoint("minimum")
+        startup, bus, switch = self.strict_startup()
+        startup.manager.retry_delay = .001
+        original = bus.read
+
+        async def fail(address):
+            if address == 258:
+                raise TransportError("Transient maximum read failure")
+            return await original(address)
+
+        bus.read = fail
+        with self.assertRaises(TemporaryRecoveryError):
+            await startup.run()
+        bridge = RepairsBridge(startup.inventory.hass, self.entry_id, startup)
+        bridge.publish("retry_exhausted")
+        old_id = bridge.issue_id
+        first = await self.make_native_flow(bridge)
+        stale = await self.make_native_flow(bridge)
+        await first.async_step_init()
+        await stale.async_step_init()
+        self.assertEqual((await first.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "temporary_failure")
+        self.assertNotEqual(bridge.issue_id, old_id)
+        issue = ir.async_get(bridge.hass).async_get_issue("airzone_flexa", bridge.issue_id)
+        self.assertTrue(issue.is_fixable)
+        self.assertIsNotNone(await startup.checkpoints.load())
+        self.assertTrue(startup.manager.suspended)
+        attempt = startup.attempt_id
+        self.assertEqual((await stale.async_step_confirm({"confirmed": True}))["type"], "abort")
+        self.assertEqual(startup.attempt_id, attempt)
+        bus.read = original
+        fresh = await self.make_native_flow(bridge)
+        await fresh.async_step_init()
+        self.assertEqual((await fresh.async_step_confirm({"confirmed": True}))["type"],
+                         "create_entry")
+        self.assertEqual(bridge.status, "normal")
+        self.assertIsNone(await startup.checkpoints.load())
+        self.assertFalse(startup.manager.suspended)
+        self.assertEqual(switch.calls, [])
+        await bridge.close()
+
     async def test_native_retry_clears_issue_only_after_verified_startup(self):
         await self.provision_inventory()
         await self.seed_checkpoint("minimum")

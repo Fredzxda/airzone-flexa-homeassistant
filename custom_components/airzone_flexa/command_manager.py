@@ -108,7 +108,7 @@ class CommandManager:
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1) -> Result:
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1, blocked_probe=False) -> Result:
         if type(count) is not int or not 1 <= count <= 125 or address + count > 65536:
             raise ValueError("Invalid read count")
         if count > 1 and (value is not None or health_probe or owner is not None or presence_mask):
@@ -134,12 +134,20 @@ class CommandManager:
             raise ValueError("Invalid timeout or presence mask")
         if max_attempts is not None and max_attempts < 1:
             raise ValueError("Invalid attempt limit")
+        if blocked_probe and (address not in (0, 9) or value is not None
+                or owner is not None or diagnostic or health_probe or count != 1
+                or presence_mask or max_attempts != 1):
+            raise ValueError("Blocked supervision is restricted to single FC03 reads of 0 and 9")
         if diagnostic and (value is not None or owner is not None):
             raise ValueError("Diagnostics must be read only and unowned")
         if health_probe and value is not None:
             raise ValueError("Health probes must be read only")
         authorized = owner is not None and owner is self.maintenance_owner
         def blocked():
+            if blocked_probe:
+                return (self.maintenance_owner is not None
+                        or "startup" not in self.suspension_reasons
+                        or bool(self.suspension_reasons - {"startup", "maintenance", "health"}))
             if diagnostic:
                 return not self.diagnostic_reads_allowed
             if owner is not None:

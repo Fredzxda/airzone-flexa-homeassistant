@@ -357,7 +357,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             def respond(unit, function, address, argument):
                 if (self.server.power_events == [False, True]
-                        and function == 3 and address == 258 and len(failures) < 3):
+                        and function == 3 and address == 258 and len(failures) < 6):
                     failures.append(address)
                     return bytes((0x83, 3))
                 return original(unit, function, address, argument)
@@ -370,7 +370,7 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(unsubscribe)
             await button.async_press()
             await self.until(lambda: runtime.bridge.status == "waiting_retry")
-            self.assertEqual(failures, [258] * 3)
+            self.assertEqual(failures, [258] * 6)
             self.assertEqual((await journals.checkpoints.load()).stage, "power_restored")
             self.assertEqual(self.electrical_calls, [False, True])
             self.assertFalse(runtime.control_available)
@@ -387,6 +387,130 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assert_restored(settings)
             self.assertFalse(runtime.manager.suspended)
             self.assertTrue(all(AirzoneZone(runtime, z).available for z in self.config.zones))
+
+    async def blocked_recovery_fixture(self):
+        """Persist a post-power obligation and exhaust the bounded retry."""
+        self.config = replace(self.config, zones=(1, 2, 3, 4))
+        journals, settings = await self.electrical_fixture()
+        checkpoint = RecoveryCheckpoint(self.config.controller_id,
+            self.config.switch_id, 4, settings)
+        await journals.checkpoints.save(checkpoint, expected=None)
+        started = checkpoint.advance("power_started")
+        await journals.checkpoints.save(started, expected=checkpoint)
+        restored = started.advance("power_restored")
+        await journals.checkpoints.save(restored, expected=started)
+        self.server.presence(self.config.zones)
+        for z in self.config.zones:
+            self.server.words[z * 256 + 3] = 230
+            self.server.words[z * 256] &= ~5
+        original = self.server._respond
+
+        def respond(unit, function, address, argument):
+            if function == 3 and address == 258:
+                return bytes((0x83, 3))
+            return original(unit, function, address, argument)
+
+        self.server._respond = respond
+        runtime = await self.runtime(provision=False, electrical=True)
+        runtime.manager.retry_delay = .01
+        runtime.automatic.delays = (.05,)
+        runtime.poller.health_interval = .2
+        await self.until(lambda: runtime.bridge.status == "retry_exhausted")
+        self.assertEqual(await journals.checkpoints.load(), restored)
+        self.assertEqual(runtime.automatic.retries, 1)
+        self.assertFalse(runtime.control_available)
+        self.assertEqual(self.electrical_calls, [])
+        return runtime, journals, settings, restored, original
+
+    async def test_blocked_supervision_passive_reads_and_freshness(self):
+        from custom_components.airzone_flexa.sensor import AirzoneDiagnostic
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            sensor = AirzoneDiagnostic(runtime, "presence_bitmap")
+            await self.until(lambda: sensor.native_value == 15)
+            self.assertEqual(runtime.bridge.status, "retry_exhausted")
+            self.assertFalse(runtime.control_available)
+            self.assertFalse(any(AirzoneZone(runtime, z).available for z in self.config.zones))
+            epoch = runtime.manager.maintenance_epoch
+            before = len(self.server.requests)
+            operations = runtime.manager.statistics.cumulative_snapshot()["operations"]["read.success"]
+            await self.until(lambda: len(self.server.requests) >= before + 2)
+            await self.until(lambda: runtime.manager.pending == 0)
+            self.assertTrue(all(r.function == 3 and r.address in (0, 9)
+                                for r in self.server.requests[before:]))
+            self.assertGreater(runtime.manager.statistics.cumulative_snapshot()["operations"]["read.success"], operations)
+            self.assertEqual(runtime.manager.maintenance_epoch, epoch)
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            with self.assertRaises(HomeAssistantError):
+                await AirzoneZone(runtime, 1).async_set_temperature(temperature=22)
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            self.assertEqual(self.electrical_calls, [])
+            async with runtime.startup.lock:
+                runtime.blocked_probe_at -= 3 * runtime.poller.health_interval
+                self.assertIsNone(sensor.native_value)
+
+    async def test_blocked_supervision_refuses_unconfirmed_power_and_incoherent_marker(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            await self.until(lambda: runtime.diagnostic_presence() == 15)
+            self.hass.states.async_set(self.config.switch_id, "unavailable")
+            await self.until(lambda: runtime.diagnostic_presence() is None)
+            before = len(self.server.requests)
+            await asyncio.sleep(.5)
+            self.assertEqual(len(self.server.requests), before)
+            async with runtime.startup.lock:
+                marker = await journals.power.raw_marker()
+                await journals.power.mark_incoherent(expected=marker, verified=True)
+                self.hass.states.async_set(self.config.switch_id, "on")
+            await asyncio.sleep(.5)
+            self.assertEqual(len(self.server.requests), before)
+            self.assertIsNone(runtime.diagnostic_presence())
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.assertFalse(runtime.control_available)
+            self.assertEqual(self.electrical_calls, [])
+
+    async def test_blocked_recovery_repair_survives_supervision_and_rotates_after_failure(self):
+        from custom_components.airzone_flexa.repair_settings import RepairError
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            await self.until(lambda: runtime.diagnostic_presence() == 15)
+            bridge = runtime.bridge
+            old = bridge.issue_id
+            preview = await bridge.preview(old, "retry_exhausted")
+            before = len(self.server.requests)
+            await self.until(lambda: len(self.server.requests) >= before + 2)
+            await self.until(lambda: not runtime.startup.lock.locked())
+            self.assertEqual(runtime.manager.maintenance_epoch, preview.maintenance_epoch)
+            self.assertTrue(await bridge.apply(old, "retry_exhausted", confirmed=True, preview=preview))
+            self.assertEqual(bridge.status, "temporary_failure")
+            self.assertNotEqual(bridge.issue_id, old)
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.assertFalse(runtime.control_available)
+            with self.assertRaises(RepairError):
+                await bridge.apply(old, "retry_exhausted", confirmed=True, preview=preview)
+            self.server._respond = original
+            await self.until(lambda: not runtime.startup.lock.locked())
+            fresh = bridge.issue_id
+            preview = await bridge.preview(fresh, "temporary_failure")
+            self.assertTrue(await bridge.apply(fresh, "temporary_failure", confirmed=True, preview=preview))
+            await self.ready(runtime)
+            self.assert_restored(settings)
+            self.assertIsNone(await journals.checkpoints.load())
+            self.assertEqual(self.electrical_calls, [])
+            self.assertFalse(runtime.manager.suspended)
+
+    async def test_blocked_recovery_restart_preserves_checkpoint_and_never_cuts(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            await runtime.close()
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.server._respond = original
+            fresh = await self.runtime(provision=False, electrical=True)
+            await self.ready(fresh)
+            self.assert_restored(settings)
+            self.assertIsNone(await journals.checkpoints.load())
+            self.assertEqual(self.electrical_calls, [])
+            self.assertFalse(fresh.manager.suspended)
 
     async def test_prepared_button_requires_zero_presence_mode_and_switch(self):
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):

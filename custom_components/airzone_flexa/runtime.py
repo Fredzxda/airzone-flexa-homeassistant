@@ -221,7 +221,11 @@ class AirzoneRuntime:
         self.blocked_presence = None
         async with self.startup.lock:
             try:
-                if (self.power is None or not binding_valid(self.config)
+                if (self.closed or self.bridge.status not in
+                        {"temporary_failure", "retry_exhausted", "settings_recovery_required"}
+                        or self.automatic.task is not None and not self.automatic.task.done()
+                        or self.maintenance_task is not None and not self.maintenance_task.done()
+                        or self.power is None or not binding_valid(self.config)
                         or self.manager.maintenance_owner is not None
                         or self.manager.suspension_reasons - {"startup", "maintenance", "health"}
                         or "startup" not in self.manager.suspension_reasons
@@ -229,31 +233,32 @@ class AirzoneRuntime:
                         or await self.power.switch.state() != "on"):
                     return
                 await self.inventory.validate()
+                marker = await self.journals.power.raw_marker()
+                incidents = await self.journals.incidents.snapshot()
                 if (await self.inventory.global_recovery_active()
-                        or await self.journals.power.pending()
+                        or marker is None or marker["pending"] or marker.get("incoherent", False)
+                        or marker["switch_id"] != self.config.switch_id
                         or await self.journals.legacy.load() is not None
-                        or await self.journals.incidents.current_incident() is not None
-                        or await self.journals.incidents.history_review_required()):
+                        or incidents["active"] is not None or incidents.get("deferred")
+                        or incidents.get("history_loss_review")):
                     return
                 checkpoint = await self.journals.checkpoints.load()
                 if (checkpoint is None or checkpoint.stage in ("prepared", "power_started")
                         or checkpoint.controller_id != self.config.controller_id
                         or checkpoint.switch_id != self.config.switch_id):
                     return
-                had_maintenance = "maintenance" in self.manager.suspension_reasons
-                owner = self.manager.begin_maintenance()
-                self.manager.resume(reason="startup")
-                try:
-                    await self.manager.drain()
-                    await self.manager.execute(SYSTEM_MODE, owner=owner,
-                        timeout=self.poller.read_timeout, max_attempts=1)
-                    result = await self.manager.execute(ZONE_PRESENCE, owner=owner,
-                        timeout=self.poller.read_timeout, max_attempts=1)
-                    if result.status == "confirmed":
-                        self.blocked_presence = result.value
-                finally:
-                    self.manager.suspend(reason="startup")
-                    self.manager.end_maintenance(owner, resolved=not had_maintenance)
+                # Keep startup protection and the repair approval epoch intact.
+                # The startup lock serializes this read-only path with recovery.
+                if await self.power.switch.state() != "on":
+                    return
+                await self.manager.execute(SYSTEM_MODE, blocked_probe=True,
+                    timeout=self.poller.read_timeout, max_attempts=1)
+                result = await self.manager.execute(ZONE_PRESENCE, blocked_probe=True,
+                    timeout=self.poller.read_timeout, max_attempts=1)
+                if (result.status == "confirmed"
+                        and await self.power.switch.state() == "on"
+                        and await self.journals.power.raw_marker() == marker):
+                    self.blocked_presence = result.value
             except Exception:
                 _LOGGER.debug("Blocked recovery diagnostic unavailable", exc_info=True)
 
