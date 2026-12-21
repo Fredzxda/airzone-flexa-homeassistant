@@ -62,6 +62,82 @@ class DurableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.power.cuts, 0)
         self.assertEqual(self.bus.words[259], 220)
 
+    async def test_post_power_maximum_timeout_then_success(self):
+        from custom_components.airzone_flexa.command_manager import TransportError
+        recovery = self.setup_recovery("power_restored")
+        self.manager.retry_delay = 0.001
+        self.bus.words[259] = 180
+        original = self.bus.read
+        attempts = 0
+
+        async def read(address):
+            nonlocal attempts
+            if address == 258:
+                attempts += 1
+                if attempts == 1:
+                    raise TransportError("isolated post-power timeout")
+            return await original(address)
+
+        self.bus.read = read
+        self.assertEqual(await recovery.resume(), [])
+        self.assertGreaterEqual(attempts, 2)
+        self.assertEqual(self.power.cuts, 0)
+        self.assertEqual(self.power.restores, 0)
+        self.assertEqual(self.bus.words[259], 220)
+        self.assertIsNone(self.store.current)
+        self.assertFalse(self.manager.suspended)
+
+    async def test_post_power_timeout_exhausted_then_resume_without_cut(self):
+        from custom_components.airzone_flexa.command_manager import TransportError
+        from custom_components.airzone_flexa.recovery import TemporaryRecoveryError
+        recovery = self.setup_recovery("power_restored")
+        self.manager.retry_delay = 0.001
+        self.bus.words[259] = 180
+        original = self.bus.read
+        attempts = 0
+
+        async def read(address):
+            nonlocal attempts
+            if address == 258:
+                attempts += 1
+                raise TransportError("post-power timeout")
+            return await original(address)
+
+        self.bus.read = read
+        with self.assertRaises(TemporaryRecoveryError):
+            await recovery.resume()
+        self.assertEqual(attempts, 3)
+        self.assertEqual(self.store.current.stage, "power_restored")
+        self.assertTrue(self.manager.suspended)
+        self.assertEqual(self.bus.words[259], 180)
+        self.bus.read = original
+        self.assertEqual(await recovery.resume(), [])
+        self.assertEqual(self.power.cuts, 0)
+        self.assertEqual(self.power.restores, 0)
+        self.assertEqual(self.bus.words[259], 220)
+        self.assertIsNone(self.store.current)
+        self.assertFalse(self.manager.suspended)
+
+    async def test_post_power_confirmed_limit_change_blocks_without_retry(self):
+        recovery = self.setup_recovery("power_restored")
+        self.bus.words[258] = 290
+        original = self.bus.read
+        attempts = 0
+
+        async def read(address):
+            nonlocal attempts
+            if address == 258:
+                attempts += 1
+            return await original(address)
+
+        self.bus.read = read
+        with self.assertRaisesRegex(RecoveryError, "Zone limits changed"):
+            await recovery.resume()
+        self.assertEqual(attempts, 1)
+        self.assertEqual(self.power.cuts, 0)
+        self.assertEqual(self.store.current.stage, "power_restored")
+        self.assertTrue(self.manager.suspended)
+
     async def test_changed_mode_blocks(self):
         recovery = self.setup_recovery("minimum")
         self.bus.words[0] = 0
