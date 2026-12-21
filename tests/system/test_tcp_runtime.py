@@ -524,6 +524,53 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await journals.checkpoints.load())
             await self.ready(runtime)
 
+    async def test_automatic_absence_recovery_retries_silent_pre_cut_mode(self):
+        # Reproduce the production incident at the exact durable boundary:
+        # presence is confirmed zero, the checkpoint is saved, then FC03(0)
+        # receives no response. A retry must recover without a second cut.
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            journals, settings = await self.electrical_fixture()
+            runtime = await self.runtime(provision=False, electrical=True)
+            await self.ready(runtime)
+            runtime.auto_absence_enabled = True
+            runtime.poller.health_interval = .2
+            runtime.poller.health.loss_after = .6
+            runtime.guard.stable_after = .1
+            runtime.poller.next_health = 0
+            runtime.manager.retry_delay = .01
+            await self.until(lambda: runtime.guard.can_restart(runtime.power.clock()))
+            store = runtime.recovery.store
+            original_save = store.save
+            preflight_start = None
+            mode_reads = []
+
+            async def save(checkpoint, *, expected):
+                nonlocal preflight_start
+                await original_save(checkpoint, expected=expected)
+                if checkpoint.stage == "prepared" and expected is None:
+                    preflight_start = len(self.server.requests)
+                    self.server.silent_next.add((3, 0))
+                elif checkpoint.stage == "power_started" and preflight_start is not None:
+                    mode_reads.extend(r for r in self.server.requests[preflight_start:]
+                                      if r.function == 3 and r.address == 0
+                                      and r.argument == 1)
+
+            with patch.object(store, "save", side_effect=save):
+                self.server.presence(())
+                runtime.poller.next_health = 0
+                await self.until(lambda: runtime.maintenance_task is not None, timeout=5)
+                async with asyncio.timeout(30):
+                    await asyncio.shield(runtime.maintenance_task)
+
+            self.assertIsNotNone(preflight_start)
+            self.assertNotIn((3, 0), self.server.silent_next)
+            self.assertGreaterEqual(len(mode_reads), 2)
+            self.assertEqual(self.electrical_calls, [False, True])
+            self.assert_restored(settings)
+            self.assertFalse(await journals.power.pending())
+            self.assertIsNone(await journals.checkpoints.load())
+            await self.ready(runtime)
+
     async def test_manual_button_recovers_confirmed_absence_with_auto_disabled(self):
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
             journals, settings = await self.electrical_fixture()
