@@ -1,0 +1,123 @@
+name: Publish Marketplace release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact manifest version (e.g. 0.1.7 or 0.2.0-dev)"
+        required: true
+        type: string
+      target_branch:
+        description: "main for stable, dev/* for pre-release"
+        required: true
+        type: string
+        default: main
+      target_sha:
+        description: "Full 40-character SHA of the qualified commit"
+        required: true
+        type: string
+      notes:
+        description: "Release notes (empty: generate from GitHub history)"
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: airzone-release-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      VERSION: ${{ inputs.version }}
+      TARGET_BRANCH: ${{ inputs.target_branch }}
+      TARGET_SHA: ${{ inputs.target_sha }}
+      RELEASE_NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate target and qualified CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git check-ref-format "refs/heads/$TARGET_BRANCH"
+          branch_head=$(git rev-parse --verify "refs/remotes/origin/$TARGET_BRANCH^{commit}")
+          git merge-base --is-ancestor "$TARGET_SHA" "$branch_head"
+          # Read target metadata without executing any target-branch code.
+          manifest="$RUNNER_TEMP/target-manifest.json"
+          git show "$TARGET_SHA:custom_components/airzone_flexa/manifest.json" > "$manifest"
+          python3 scripts/release_policy.py --branch "$TARGET_BRANCH" --manifest "$manifest" --tag "$VERSION"
+          # A development release must be the current qualified branch head.
+          # An older stable SHA is allowed only if main still has that version,
+          # e.g. bootstrapping 0.1.7 after adding this workflow.
+          if [[ "$TARGET_BRANCH" == main ]]; then
+            git show "$branch_head:custom_components/airzone_flexa/manifest.json" > "$RUNNER_TEMP/main-manifest.json"
+            python3 scripts/release_policy.py --branch main --manifest "$RUNNER_TEMP/main-manifest.json" --tag "$VERSION"
+          else
+            [[ "$TARGET_SHA" == "$branch_head" ]]
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$TARGET_SHA&event=push&per_page=100" > "$RUNNER_TEMP/ci-runs.json"
+          python3 - "$RUNNER_TEMP/ci-runs.json" "$TARGET_SHA" <<'PY'
+          import json, sys
+          runs = json.load(open(sys.argv[1]))["workflow_runs"]
+          expected = ("unit-tests.yml", "integration-tests.yml", "validate-integration.yml")
+          for filename in expected:
+              path = ".github/workflows/" + filename
+              matching = [r for r in runs if r["path"] == path and r["head_sha"] == sys.argv[2] and r["event"] == "push"]
+              if not matching:
+                  raise SystemExit(f"Missing CI: {path}")
+              latest = max(matching, key=lambda r: (r["id"], r.get("run_attempt", 1)))
+              if latest["status"] != "completed" or latest["conclusion"] != "success":
+                  raise SystemExit(f"CI is not green: {path} ({latest['status']}/{latest['conclusion']})")
+              print(f"Validated: {path}")
+          PY
+      - name: Publish immutable release and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never move an existing tag or overwrite a published version.
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            echo "Tag already exists; choose a new version."
+            exit 1
+          fi
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists."
+            exit 1
+          fi
+          # Recheck remote tags before publication. gh release create is used
+          # with the exact qualified SHA, never a moving branch name.
+          remote_tags=$(git ls-remote --tags origin "refs/tags/$VERSION")
+          [[ -z "$remote_tags" ]]
+          flags=(--latest)
+          if [[ "$VERSION" == *-dev* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          if [[ -n "$RELEASE_NOTES" ]]; then
+            printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/release-notes.md"
+            notes=(--notes-file "$RUNNER_TEMP/release-notes.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --title "Airzone Flexa $VERSION" "${flags[@]}" "${notes[@]}"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)
+          [[ "$actual" == "$TARGET_SHA" ]]
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url > "$RUNNER_TEMP/release.json"
+          python3 - "$RUNNER_TEMP/release.json" "$VERSION" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          assert r["tagName"] == sys.argv[2] and not r["isDraft"]
+          assert r["isPrerelease"] == ("-dev" in sys.argv[2])
+          print(r["url"])
+          PY
