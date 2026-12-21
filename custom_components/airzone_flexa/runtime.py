@@ -514,9 +514,9 @@ class AirzoneRuntime:
                     raise HomeAssistantError("Prepared recovery evidence changed")
                 if await self.power.switch.state() != "on":
                     raise HomeAssistantError("Power switch not on")
-                # Health suspension blocks all ordinary commands while the
-                # durable engine establishes its own exclusive maintenance.
-                self.manager.suspend(reason="health")
+                # Maintenance suspension blocks ordinary commands without
+                # creating a health suspension not owned by HealthGuard.
+                self.manager.suspend(reason="maintenance")
                 self.manager.resume(reason="startup")
                 failures = await self.recovery.retry_prepared(
                     checkpoint=checkpoint, confirmed=True)
