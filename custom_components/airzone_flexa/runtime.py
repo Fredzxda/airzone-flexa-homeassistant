@@ -173,6 +173,8 @@ class AirzoneRuntime:
         self.maintenance_task = None
         self.prepared_checkpoint = None
         self.prepared_next_probe = 0.0
+        self.blocked_probe_at = 0.0
+        self.blocked_presence = None
         self.auto_absence_enabled = False
         self.absence_recovery = AbsenceRecovery()
         self.absence_recovery_blocker = "not_evaluated"
@@ -197,6 +199,63 @@ class AirzoneRuntime:
         if not 0 <= asyncio.get_running_loop().time() - sample.timestamp <= 2 * interval:
             return None
         return sample.value
+
+    def diagnostic_presence(self):
+        if self.control_available:
+            return self.sample(ZONE_PRESENCE)
+        if (self.bridge is not None
+                and self.bridge.status in {"temporary_failure", "retry_exhausted", "settings_recovery_required"}
+                and asyncio.get_running_loop().time() - self.blocked_probe_at <= 2 * self.poller.health_interval):
+            return self.blocked_presence
+        return None
+
+    async def _probe_blocked_recovery(self):
+        """Read-only presence observation, never evidence for command admission."""
+        now = asyncio.get_running_loop().time()
+        if (now - self.blocked_probe_at < self.poller.health_interval
+                or self.startup.lock.locked()
+                or self.automatic.task is not None and not self.automatic.task.done()
+                or self.maintenance_task is not None and not self.maintenance_task.done()):
+            return
+        self.blocked_probe_at = now
+        self.blocked_presence = None
+        async with self.startup.lock:
+            try:
+                if (self.power is None or not binding_valid(self.config)
+                        or self.manager.maintenance_owner is not None
+                        or self.manager.suspension_reasons - {"startup", "maintenance", "health"}
+                        or "startup" not in self.manager.suspension_reasons
+                        or self.power.lock.locked()
+                        or await self.power.switch.state() != "on"):
+                    return
+                await self.inventory.validate()
+                if (await self.inventory.global_recovery_active()
+                        or await self.journals.power.pending()
+                        or await self.journals.legacy.load() is not None
+                        or await self.journals.incidents.current_incident() is not None
+                        or await self.journals.incidents.history_review_required()):
+                    return
+                checkpoint = await self.journals.checkpoints.load()
+                if (checkpoint is None or checkpoint.stage in ("prepared", "power_started")
+                        or checkpoint.controller_id != self.config.controller_id
+                        or checkpoint.switch_id != self.config.switch_id):
+                    return
+                had_maintenance = "maintenance" in self.manager.suspension_reasons
+                owner = self.manager.begin_maintenance()
+                self.manager.resume(reason="startup")
+                try:
+                    await self.manager.drain()
+                    await self.manager.execute(SYSTEM_MODE, owner=owner,
+                        timeout=self.poller.read_timeout, max_attempts=1)
+                    result = await self.manager.execute(ZONE_PRESENCE, owner=owner,
+                        timeout=self.poller.read_timeout, max_attempts=1)
+                    if result.status == "confirmed":
+                        self.blocked_presence = result.value
+                finally:
+                    self.manager.suspend(reason="startup")
+                    self.manager.end_maintenance(owner, resolved=not had_maintenance)
+            except Exception:
+                _LOGGER.debug("Blocked recovery diagnostic unavailable", exc_info=True)
 
     def display_sample(self, address):
         """Bounded last confirmed value for UI only; never refresh its timestamp."""
@@ -255,7 +314,7 @@ class AirzoneRuntime:
             tuple(sorted(
             (address, self.sample(address)) for address in self.poller.samples)),
             self.bridge.status if self.bridge else self.automatic.status,
-            self.automatic.retries, self.poller.health.state,
+            self.automatic.retries, self.poller.health.state, self.diagnostic_presence(),
             self.manager.statistics.revision, self.command_revision,
             tuple((z, self.command_attributes(z)["command_uncertain"]) for z in (*self.config.zones, None)),
             tuple((z, r.state, r.loss_count) for z, r in self.presence.tracker.records.items()),
@@ -785,6 +844,8 @@ class AirzoneRuntime:
                     await self.step()
                 elif self.bridge.status == "interrupted_preparation":
                     await self._probe_prepared_recovery()
+                elif self.bridge.status in {"temporary_failure", "retry_exhausted", "settings_recovery_required"}:
+                    await self._probe_blocked_recovery()
                 self.publish_state()
                 await asyncio.sleep(self.poll_interval)
         except asyncio.CancelledError:
