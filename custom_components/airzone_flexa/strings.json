@@ -716,6 +716,9 @@
     "button": {
       "maintenance_request": {
         "name": "Request damper reinitialization"
+      },
+      "abandon_restoration": {
+        "name": "Abandon restoration and resume control"
       }
     }
   },

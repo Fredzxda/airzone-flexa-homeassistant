@@ -182,6 +182,16 @@ class TransitionNotifications:
                     self._emit("Power switch qualification recovered.", "Qualification électrique rétablie.",
                                tag="airzone_flexa_electrical")
 
+    def restoration_abandoned(self):
+        # Do not let the next normal publication describe abandonment as a
+        # verified successful restoration.
+        self.last_status = "normal"
+        self.last_progress = None
+        self.last_automatic_attempt = None
+        self._emit("Restoration abandoned by operator. Saved settings archived; live polling resumes.",
+                   "Restauration abandonnée manuellement. Consignes archivées ; reprise des lectures réelles.",
+                   tag="airzone_flexa_recovery")
+
     async def _run(self):
         domain, service = self.service.split(".", 1)
         while True:

@@ -422,6 +422,45 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.electrical_calls, [])
         return runtime, journals, settings, restored, original
 
+    async def test_abandon_blocked_restoration_archives_and_resumes_without_cut(self):
+        from custom_components.airzone_flexa.button import AbandonRestoration
+        from custom_components.airzone_flexa.verified_store import VerifiedStore
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            button = AbandonRestoration(runtime)
+            self.assertTrue(button.available)
+            # Persistent register error is intentionally left in place at admission.
+            await button.async_press()
+            self.assertIsNone(await journals.checkpoints.load())
+            archive = VerifiedStore(self.hass, 1,
+                f"airzone_flexa.{runtime.entry_id}.abandoned.{checkpoint.recovery_id}")
+            self.assertEqual(await archive.async_load(), {
+                "reason": "operator_abandoned", "checkpoint": checkpoint.export()})
+            self.assertFalse(button.available)
+            self.assertEqual(self.electrical_calls, [])
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            self.server._respond = original
+            await self.ready(runtime)
+            self.assertFalse(runtime.manager.suspended)
+            self.assertEqual(self.server.words[259], 230)
+            await runtime.close()
+            fresh = await self.runtime(provision=False, electrical=True)
+            await self.ready(fresh)
+            self.assertEqual(self.server.words[259], 230)
+            self.assertEqual(self.electrical_calls, [])
+
+    async def test_abandon_refuses_pending_electrical_obligation(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture()
+            async with runtime.startup.lock:
+                await journals.power.mark_pending(True)
+            with self.assertRaises(HomeAssistantError):
+                await runtime.async_abandon_restoration()
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.assertTrue(await journals.power.pending())
+            self.assertFalse(runtime.control_available)
+            self.assertEqual(self.electrical_calls, [])
+
     async def test_blocked_supervision_passive_reads_and_freshness(self):
         from custom_components.airzone_flexa.sensor import AirzoneDiagnostic
         with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):

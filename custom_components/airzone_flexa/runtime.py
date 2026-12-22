@@ -171,6 +171,7 @@ class AirzoneRuntime:
         self.command_uncertain = {}
         self.command_latest = {}
         self.maintenance_task = None
+        self.abandoned_automatic_task = None
         self.prepared_checkpoint = None
         self.prepared_next_probe = 0.0
         self.blocked_probe_at = 0.0
@@ -314,6 +315,7 @@ class AirzoneRuntime:
         self.availability_previous = displayed
         self.control_previous = {z: self.zone_available(z) for z in self.config.zones}
         signature = (self.control_available, self.maintenance_available,
+            self.abandon_restoration_available,
             tuple(sorted(displayed.items())),
             tuple(sorted((address, self.display_sample(address)) for address in self.poller.last_good)),
             tuple(sorted(
@@ -527,6 +529,80 @@ class AirzoneRuntime:
         if not all(self.zone_available(z) for z in self.config.zones):
             return False
         return self.guard is None or self.guard.can_restart(self.power.clock())
+
+    @property
+    def abandon_restoration_available(self):
+        if (not self.started or self.closed or self.bridge is None
+                or self.bridge.status not in {"waiting_retry", "retry_exhausted",
+                    "temporary_failure", "settings_recovery_required"}
+                or "startup" not in self.manager.suspension_reasons
+                or self.manager.suspension_reasons - {"startup", "maintenance", "health"}
+                or self.manager.maintenance_owner is not None
+                or (self.maintenance_task is not None and not self.maintenance_task.done())
+                or (self.power is not None and self.power.lock.locked())):
+            return False
+        task = self.automatic.task
+        return task is None or task.done() or self.automatic.waiting
+
+    async def async_abandon_restoration(self):
+        """Operator escape from settings replay, never from electrical obligations."""
+        if not self.abandon_restoration_available:
+            raise HomeAssistantError("No inactive restoration to abandon")
+        # Same lock order as RepairsBridge.apply; stale dialogs cannot replay.
+        async with self.bridge.lock:
+            async with self.startup.lock:
+                if not self.abandon_restoration_available or not binding_valid(self.config):
+                    raise HomeAssistantError("Restoration or controller changed")
+                await self.inventory.validate()
+                marker = await self.journals.power.raw_marker()
+                incidents = await self.journals.incidents.snapshot()
+                checkpoint = await self.journals.checkpoints.load()
+                if (marker is None or marker["pending"]
+                        or marker["switch_id"] != self.config.switch_id
+                        or (marker.get("incoherent") and self.guard is None)
+                        or incidents["active"] is not None or incidents.get("deferred")
+                        or incidents.get("history_loss_review")
+                        or await self.journals.legacy.load() is not None
+                        or checkpoint is None
+                        or checkpoint.stage in ("prepared", "power_started")):
+                    raise HomeAssistantError("Independent electrical or journal obligation remains")
+                # Supersede the retry timer before any disk operation. Do not
+                # cancel an active transfer: the startup lock excludes it.
+                task = self.automatic.task
+                self.startup.attempt_id += 1
+                self.startup.retryable = False
+                if task is not None and not task.done():
+                    if not self.automatic.waiting:
+                        raise HomeAssistantError("Recovery attempt already active")
+                    self.abandoned_automatic_task = task
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+                try:
+                    await self.manager.drain()
+                    # Never use pre-abandonment targets for a future automatic cut.
+                    self.confirmed.values.clear()
+                    self.confirmed.revision += 1
+                    await self.confirmed_store.flush()
+                    await self.journals.checkpoints.abandon(expected=checkpoint)
+                except Exception:
+                    self.bridge.publish("settings_recovery_required", rotate=True)
+                    raise
+                self.prepared_checkpoint = None
+                self.blocked_presence = None
+                self.manager.maintenance_epoch += 1
+                if self.guard is not None:
+                    self.guard.invalidate(self.power.clock())
+                    if marker.get("incoherent"):
+                        self.guard.hold_incoherence(self.power.clock())
+                self.manager.resume(reason="maintenance")
+                self.manager.resume(reason="startup")
+                # Health suspension is deliberately retained until fresh polling.
+                self.bridge.publish("degraded" if marker.get("incoherent") else "normal")
+                self.notifications.restoration_abandoned()
+        self.publish_state()
 
     async def async_request_maintenance(self):
         """Explicit request only. Return after admission, not after restoration."""
@@ -832,7 +908,11 @@ class AirzoneRuntime:
             self.publish_state()
             await asyncio.wait({task}, timeout=self.poll_interval)
         if not self.closed:
+            if task is self.abandoned_automatic_task:
+                return
             result = await asyncio.shield(task)
+            if task is self.abandoned_automatic_task:
+                return
             self.bridge.publish(await self.bridge._route(result))
             self.publish_state()
 

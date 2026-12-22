@@ -11,6 +11,8 @@ class CheckpointStore:
         self.identity = dict(controller_id=controller_id, switch_id=switch_id,
                              zones=tuple(zones))
         self.lock = asyncio.Lock()
+        self.hass = hass
+        self.entry_id = entry_id
 
     async def load(self):
         async with self.lock:
@@ -84,3 +86,26 @@ class CheckpointStore:
                 raise ValueError("Not an unstarted automatic recovery")
             await self.store.async_save({"checkpoint": None})
 
+
+    async def abandon(self, *, expected):
+        """Archive exact settings before retiring a post-power checkpoint.
+
+        Separate immutable archive per recovery; a crash before retirement
+        leaves the active obligation intact. Never modify electrical journals.
+        """
+        async with self.lock:
+            data = await self.store.async_load()
+            if data is None or data == {"checkpoint": None}:
+                raise RuntimeError("Checkpoint changed")
+            current = RecoveryCheckpoint.restore(data["checkpoint"], **self.identity)
+            if current != expected or current.stage in ("prepared", "power_started"):
+                raise ValueError("Only confirmed post-power restoration can be abandoned")
+            archive = VerifiedStore(self.hass, 1,
+                f"airzone_flexa.{self.entry_id}.abandoned.{current.recovery_id}")
+            payload = {"reason": "operator_abandoned", "checkpoint": current.export()}
+            previous = await archive.async_load()
+            if previous is None:
+                await archive.async_save(payload)
+            elif previous != payload:
+                raise RuntimeError("Existing abandonment archive differs")
+            await self.store.async_save({"checkpoint": None})

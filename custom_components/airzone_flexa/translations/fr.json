@@ -716,6 +716,9 @@
     "button": {
       "maintenance_request": {
         "name": "Demander une réinitialisation des registres"
+      },
+      "abandon_restoration": {
+        "name": "Abandonner la restauration et reprendre le pilotage"
       }
     }
   },
