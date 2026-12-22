@@ -90,7 +90,11 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         ids = {e.unique_id: e.entity_id for e in entities}
         self.assertEqual(sum(e.domain == "climate" for e in entities), 6)
         self.assertEqual(sum(e.domain == "select" for e in entities), 1)
-        self.assertEqual(sum(e.domain == "button" for e in entities), 1)
+        self.assertEqual({e.unique_id for e in entities if e.domain == "button"},
+                         {f"{self.identity}_maintenance_request",
+                          f"{self.identity}_abandon_restoration"})
+        self.assertEqual(self.hass.states.get(
+            self.entity_id("button", "abandon_restoration")).state, "unavailable")
         self.assertEqual(sum(e.domain == "binary_sensor" for e in entities), 24)
         self.assertEqual(sum(e.domain == "sensor" for e in entities), 9 + 6 + 24 + 6 * 6)
         # Real HA state and registry contracts used by legacy consumers.
@@ -276,6 +280,8 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from custom_components.airzone_flexa.modbus_client import ModbusTransport
         entry = await self.enroll(switch_id="switch.flexa_simulator")
         registry = er.async_get(self.hass)
+        self.entity_id("binary_sensor", "power_qualified")
+        self.entity_id("binary_sensor", "power_restart_authorized")
         ids = {e.unique_id: e.entity_id for e in
                er.async_entries_for_config_entry(registry, entry.entry_id)}
         climate = self.entity_id("climate", "zone_1")
