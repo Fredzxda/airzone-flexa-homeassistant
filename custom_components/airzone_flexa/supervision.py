@@ -24,6 +24,8 @@ def supervision(runtime):
         "health_tripped": runtime.poller.health.tripped,
         "suspensions": sorted(runtime.manager.suspension_reasons),
         "retry_count": runtime.automatic.retries,
+        "max_retries": len(runtime.automatic.delays),
+        "max_automatic_attempts": 1 + len(runtime.automatic.delays),
         "manual_maintenance_available": runtime.maintenance_available,
         "manual_absence_recovery_available": runtime._manual_absence_snapshot() is not None,
         "automatic_absence_recovery": {
@@ -73,6 +75,8 @@ class TransitionNotifications:
         self.queue = asyncio.Queue(maxsize=32)
         self.task = None
         self.last_status = None
+        self.last_progress = None
+        self.last_automatic_attempt = None
         self.last_tripped = None
         self.last_zones = {}
 
@@ -92,52 +96,89 @@ class TransitionNotifications:
 
     def observe(self, runtime):
         status = runtime.bridge.status if runtime.bridge else None
-        if status is not None and status != self.last_status:
-            transient = {"recovering", "waiting_retry"}
-            terminal = {"normal", "degraded"}
-            if status in transient:
-                if self.last_status not in transient:
-                    self._emit("Automatic recovery in progress. No action required.",
-                               "Récupération automatique en cours. Aucune intervention nécessaire.",
-                               tag="airzone_flexa_recovery")
-            elif status not in terminal:
-                self._emit("Recovery requires attention (" + status + "). Open Home Assistant Repairs.",
-                           "Une intervention Airzone est nécessaire (" + status + "). Ouvrez Réparations dans Home Assistant.",
+        automatic = runtime.automatic
+        active = automatic.task is not None and not automatic.task.done()
+        maximum = 1 + len(automatic.delays)
+        attempt = min(maximum, 1 + automatic.retries)
+        transient = {"recovering", "waiting_retry"}
+        terminal = {"normal", "degraded"}
+        if status in transient:
+            if active:
+                self.last_automatic_attempt = (attempt, maximum)
+                progress = (status, attempt, maximum)
+                if progress != self.last_progress:
+                    if status == "waiting_retry":
+                        self._emit(
+                            f"Automatic recovery: attempt {attempt}/{maximum} incomplete. Waiting for attempt {min(attempt+1, maximum)}/{maximum}. No action required.",
+                            f"Récupération automatique : tentative {attempt}/{maximum} non aboutie. En attente de la tentative {min(attempt+1, maximum)}/{maximum}. Aucune intervention nécessaire.",
+                            tag="airzone_flexa_recovery")
+                    else:
+                        self._emit(f"Automatic recovery: attempt {attempt}/{maximum}. No action required.",
+                                   f"Récupération automatique : tentative {attempt}/{maximum}. Aucune intervention nécessaire.",
+                                   tag="airzone_flexa_recovery")
+                    self.last_progress = progress
+            elif self.last_status not in transient:
+                self.last_automatic_attempt = None
+                self.last_progress = ("manual",)
+                self._emit("Reset and restoration in progress. No action required.",
+                           "Réinitialisation et restauration en cours. Aucune intervention nécessaire.",
+                           tag="airzone_flexa_recovery")
+        elif status is not None and status != self.last_status:
+            if status not in terminal:
+                count = (f" ({attempt}/{maximum})" if status == "retry_exhausted" else "")
+                self._emit("Recovery requires attention" + count + " (" + status + "). Open Home Assistant Repairs.",
+                           "Une intervention Airzone est nécessaire" + count + " (" + status + "). Ouvrez Réparations dans Home Assistant.",
                            tag="airzone_flexa_recovery")
             elif self.last_status is not None and self.last_status not in terminal:
+                count = ("" if self.last_automatic_attempt is None else
+                         " (" + "/".join(map(str, self.last_automatic_attempt)) + ")")
                 if status == "degraded":
-                    self._emit("Control restored; electrical protection degraded.",
-                               "Pilotage rétabli ; protection électrique dégradée.",
+                    self._emit("Control restored" + count + "; electrical protection not yet qualified.",
+                               "Pilotage rétabli" + count + " ; protection électrique dégradée, requalification en attente.",
                                tag="airzone_flexa_recovery")
                 else:
-                    self._emit("Recovery completed. Control resumed.",
-                               "Récupération terminée. Pilotage rétabli.",
+                    self._emit("Recovery completed" + count + ". Control resumed.",
+                               "Récupération terminée" + count + ". Pilotage rétabli.",
                                tag="airzone_flexa_recovery")
+            elif status == "normal" and self.last_status == "degraded":
+                self._emit("Recovery completed. Electrical qualification restored.",
+                           "Récupération terminée. Qualification électrique rétablie.",
+                           tag="airzone_flexa_recovery")
+            self.last_progress = None
+            self.last_automatic_attempt = None
+        if status is not None:
             self.last_status = status
         tripped = runtime.poller.health.tripped
         if tripped != self.last_tripped:
             if tripped:
                 self._emit("Communication or all configured zones lost; control suspended.",
-                           "Communication ou toutes les zones perdues ; pilotage suspendu.")
+                           "Communication ou toutes les zones perdues ; pilotage suspendu.",
+                           tag="airzone_flexa_communication")
             elif self.last_tripped:
-                self._emit("Communication health recovered.", "Communication rétablie.")
+                self._emit("Communication health recovered.", "Communication rétablie.",
+                           tag="airzone_flexa_communication")
             self.last_tripped = tripped
         for zone, record in runtime.presence.tracker.records.items():
             previous = self.last_zones.get(zone)
             if previous is not None:
                 if record.loss_count > previous.loss_count:
-                    self._emit(f"Zone {zone}: Tacto loss confirmed.", f"Zone {zone} : perte du Tacto confirmée.")
+                    self._emit(f"Zone {zone}: Tacto loss confirmed.", f"Zone {zone} : perte du Tacto confirmée.",
+                               tag=f"airzone_flexa_zone_{zone}")
                 if (previous.open_loss_at is not None and record.open_loss_at is None
                         and record.last_confirmed is True):
-                    self._emit(f"Zone {zone}: Tacto returned.", f"Zone {zone} : Tacto de nouveau présent.")
+                    self._emit(f"Zone {zone}: Tacto returned.", f"Zone {zone} : Tacto de nouveau présent.",
+                               tag=f"airzone_flexa_zone_{zone}")
             self.last_zones[zone] = record
         if runtime.guard is not None:
-            for event in runtime.guard.drain_events():
-                if event == "switch_degraded":
+            events = runtime.guard.drain_events()
+            for event in events:
+                # Ignore obsolete queued alerts after the underlying condition
+                # has already recovered, or recovery events invalidated since.
+                if event == "switch_degraded" and not runtime.guard.electrically_qualified():
                     self._emit("Electrical qualification lost or unconfirmed. Automatic power cuts inhibited.",
                                "Qualification électrique perdue ou non confirmée. Coupures automatiques interdites.",
                                tag="airzone_flexa_electrical")
-                elif event == "switch_recovered":
+                elif event == "switch_recovered" and runtime.guard.electrically_qualified():
                     self._emit("Power switch qualification recovered.", "Qualification électrique rétablie.",
                                tag="airzone_flexa_electrical")
 

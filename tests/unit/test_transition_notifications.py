@@ -4,7 +4,7 @@ from custom_components.airzone_flexa.supervision import TransitionNotifications
 
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_automatic_retries_emit_one_progress_notification(self):
+    async def test_automatic_retries_replace_progress_notification_with_attempt_count(self):
         delivered = []
         async def call(domain, service, data, **kwargs):
             delivered.append(data)
@@ -16,15 +16,22 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         runtime = SimpleNamespace(bridge=SimpleNamespace(status=None),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
             presence=SimpleNamespace(tracker=SimpleNamespace(records={})),
-            guard=None)
-        for status in ("recovering", "waiting_retry", "recovering", "waiting_retry",
-                       "retry_exhausted", "recovering", "normal"):
+            guard=None, automatic=SimpleNamespace(retries=0, delays=(30, 60, 120, 240, 300),
+                task=SimpleNamespace(done=lambda: False)))
+        for status, retries in (("recovering", 0), ("recovering", 0),
+                                ("waiting_retry", 0), ("recovering", 1),
+                                ("waiting_retry", 1), ("retry_exhausted", 5),
+                                ("recovering", 0), ("normal", 0)):
             runtime.bridge.status = status
+            runtime.automatic.retries = retries
             notifier.observe(runtime)
         await notifier.queue.join()
-        self.assertEqual(len(delivered), 4)
+        self.assertEqual(len(delivered), 7)
         self.assertIn("Aucune intervention", delivered[0]["message"])
-        self.assertIn("intervention Airzone est nécessaire", delivered[1]["message"])
+        self.assertIn("1/6", delivered[0]["message"])
+        self.assertIn("2/6", delivered[1]["message"])
+        self.assertIn("2/6", delivered[2]["message"])
+        self.assertIn("intervention Airzone est nécessaire (6/6)", delivered[4]["message"])
         self.assertIn("Pilotage rétabli", delivered[-1]["message"])
         self.assertTrue(all(d["data"]["tag"] == "airzone_flexa_recovery"
                             for d in delivered))
@@ -41,7 +48,8 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         runtime = SimpleNamespace(bridge=SimpleNamespace(status="normal"),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
             presence=SimpleNamespace(tracker=SimpleNamespace(records={})),
-            guard=None)
+            guard=None, automatic=SimpleNamespace(retries=0, delays=(30, 60, 120, 240, 300),
+                task=SimpleNamespace(done=lambda: False)))
         notifier.observe(runtime)
         runtime.bridge.status = "waiting_retry"
         notifier.observe(runtime)
@@ -50,3 +58,64 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         await notifier.queue.join()
         self.assertEqual(len(delivered), 2)
         self.assertIn("protection électrique dégradée", delivered[-1]["message"])
+
+    async def test_obsolete_electrical_alert_does_not_override_recovery(self):
+        delivered = []
+        async def call(domain, service, data, **kwargs):
+            delivered.append(data)
+        hass = SimpleNamespace(config=SimpleNamespace(language="fr"),
+                               services=SimpleNamespace(async_call=call))
+        notifier = TransitionNotifications(hass, "notify.mobile_app_test")
+        notifier.start()
+        self.addAsyncCleanup(notifier.close)
+        events = ["switch_degraded", "switch_recovered"]
+        def drain():
+            result = tuple(events)
+            events.clear()
+            return result
+        guard = SimpleNamespace(electrically_qualified=lambda: True, drain_events=drain)
+        runtime = SimpleNamespace(bridge=SimpleNamespace(status="recovering"),
+            automatic=SimpleNamespace(retries=1, delays=(30, 60, 120, 240, 300),
+                task=SimpleNamespace(done=lambda: False)),
+            poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
+            presence=SimpleNamespace(tracker=SimpleNamespace(records={})),
+            guard=guard)
+        notifier.observe(runtime)
+        runtime.bridge.status = "degraded"
+        notifier.observe(runtime)
+        runtime.bridge.status = "normal"
+        notifier.observe(runtime)
+        await notifier.queue.join()
+        self.assertFalse(any("perdue ou non confirmée" in d["message"] for d in delivered))
+        self.assertEqual(delivered[-1]["data"]["tag"], "airzone_flexa_recovery")
+        self.assertIn("Qualification électrique rétablie", delivered[-1]["message"])
+
+    async def test_communication_and_zone_alerts_have_separate_replacement_tags(self):
+        delivered = []
+        async def call(domain, service, data, **kwargs):
+            delivered.append(data)
+        hass = SimpleNamespace(config=SimpleNamespace(language="fr"),
+                               services=SimpleNamespace(async_call=call))
+        notifier = TransitionNotifications(hass, "notify.mobile_app_test")
+        notifier.start()
+        self.addAsyncCleanup(notifier.close)
+        record = SimpleNamespace(loss_count=0, open_loss_at=None, last_confirmed=True)
+        runtime = SimpleNamespace(bridge=SimpleNamespace(status="normal"),
+            automatic=SimpleNamespace(retries=0, delays=(30,),
+                task=SimpleNamespace(done=lambda: True)),
+            poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
+            presence=SimpleNamespace(tracker=SimpleNamespace(records={1: record})),
+            guard=None)
+        notifier.observe(runtime)
+        runtime.poller.health.tripped = True
+        runtime.presence.tracker.records[1] = SimpleNamespace(
+            loss_count=1, open_loss_at=1, last_confirmed=False)
+        notifier.observe(runtime)
+        runtime.poller.health.tripped = False
+        runtime.presence.tracker.records[1] = SimpleNamespace(
+            loss_count=1, open_loss_at=None, last_confirmed=True)
+        notifier.observe(runtime)
+        await notifier.queue.join()
+        self.assertEqual([d["data"]["tag"] for d in delivered],
+            ["airzone_flexa_communication", "airzone_flexa_zone_1",
+             "airzone_flexa_communication", "airzone_flexa_zone_1"])
