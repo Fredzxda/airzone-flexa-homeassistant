@@ -99,3 +99,81 @@ class SwitchHealthTests(unittest.TestCase):
         self.assertTrue(g.degraded)
         g.tick(251, obligations_clear=False)
         self.assertEqual(g.drain_events(), ("switch_degraded",))
+
+    def qualify(self):
+        g = self.guard
+        g.observe_switch(0, "on")
+        g.observe_probe(15, confirmed=True)
+        g.observe_probe(30, confirmed=True)
+        self.assertTrue(g.electrically_qualified())
+        self.assertTrue(g.can_restart(30))
+        return g
+
+    def test_isolated_modbus_failure_preserves_electrical_qualification(self):
+        g = self.qualify()
+        g.observe_probe(45, confirmed=False)
+        g.tick(45, obligations_clear=False)
+        self.assertTrue(g.electrically_qualified())
+        self.assertFalse(g.can_restart(45))
+        g.observe_probe(60, confirmed=True)
+        g.tick(60, obligations_clear=True)
+        self.assertTrue(g.electrically_qualified())
+        self.assertFalse(g.can_restart(60))
+        g.observe_probe(75, confirmed=True)
+        self.assertTrue(g.can_restart(75))
+        self.assertEqual(g.drain_events(), ())
+
+    def test_stale_modbus_evidence_blocks_cut_not_qualification(self):
+        g = self.qualify()
+        self.assertTrue(g.electrically_qualified())
+        self.assertFalse(g.can_restart(61))
+
+    def test_switch_loss_revokes_qualification_immediately(self):
+        for state in ("off", "unknown"):
+            with self.subTest(state=state):
+                self.setUp()
+                g = self.qualify()
+                g.observe_switch(31, state)
+                self.assertFalse(g.electrically_qualified())
+                self.assertFalse(g.can_restart(31))
+                g.observe_switch(32, "on")
+                g.observe_probe(47, confirmed=True)
+                self.assertFalse(g.electrically_qualified())
+                g.observe_probe(62, confirmed=True)
+                self.assertTrue(g.electrically_qualified())
+
+    def test_durable_incoherence_revokes_latched_qualification(self):
+        g = self.qualify()
+        g.hold_incoherence(31)
+        self.assertFalse(g.electrically_qualified())
+        self.assertFalse(g.can_restart(31))
+        g.observe_probe(45, confirmed=True)
+        g.observe_probe(60, confirmed=True)
+        g.release_incoherence(60)
+        g.tick(60, obligations_clear=True)
+        self.assertTrue(g.electrically_qualified())
+        self.assertTrue(g.can_restart(60))
+
+    def test_initial_and_explicit_invalidation_require_new_evidence(self):
+        self.assertFalse(self.guard.electrically_qualified())
+        g = self.qualify()
+        g.invalidate(31)
+        self.assertFalse(g.electrically_qualified())
+        self.assertFalse(g.can_restart(31))
+        g.tick(32, obligations_clear=True)
+        g.observe_probe(45, confirmed=True)
+        self.assertFalse(g.electrically_qualified())
+        g.observe_probe(60, confirmed=True)
+        self.assertTrue(g.electrically_qualified())
+
+    def test_power_operation_revokes_qualification_until_requalified(self):
+        g = self.qualify()
+        g.begin_power_operation(31)
+        self.assertFalse(g.electrically_qualified())
+        self.assertFalse(g.can_restart(31))
+        g.end_power_operation(36, "on")
+        g.tick(37, obligations_clear=True)
+        g.observe_probe(51, confirmed=True)
+        self.assertFalse(g.electrically_qualified())
+        g.observe_probe(66, confirmed=True)
+        self.assertTrue(g.electrically_qualified())

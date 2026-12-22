@@ -698,7 +698,10 @@
         "name": "Zone {zone} Tacto presence"
       },
       "power_qualified": {
-        "name": "Power switch qualified"
+        "name": "Electrical qualification"
+      },
+      "power_restart_authorized": {
+        "name": "Electrical restart authorized"
       },
       "zone_enabled": {
         "name": "Zone {zone} enabled"

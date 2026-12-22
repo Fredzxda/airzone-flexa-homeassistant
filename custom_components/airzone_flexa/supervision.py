@@ -39,7 +39,10 @@ def supervision(runtime):
         "switch": None if guard is None else {
             "state": guard.state, "degraded": guard.degraded,
             "incoherent": guard.persisted_incoherence,
-            "qualified": guard.can_restart(runtime.power.clock()),
+            "qualified": guard.electrically_qualified(),
+            "restart_authorized": (runtime.control_available
+                                   and guard.can_restart(runtime.power.clock())),
+            "restart_guard_ready": guard.can_restart(runtime.power.clock()),
         },
         "zones": {str(zone): {
             **asdict(record), "available": runtime.zone_display_available(zone),
@@ -131,10 +134,12 @@ class TransitionNotifications:
         if runtime.guard is not None:
             for event in runtime.guard.drain_events():
                 if event == "switch_degraded":
-                    self._emit("Power switch unavailable or OFF. Automatic power cuts inhibited.",
-                               "Interrupteur d’alimentation indisponible ou éteint. Coupures automatiques interdites.")
+                    self._emit("Electrical qualification lost or unconfirmed. Automatic power cuts inhibited.",
+                               "Qualification électrique perdue ou non confirmée. Coupures automatiques interdites.",
+                               tag="airzone_flexa_electrical")
                 elif event == "switch_recovered":
-                    self._emit("Power switch qualification recovered.", "Qualification électrique rétablie.")
+                    self._emit("Power switch qualification recovered.", "Qualification électrique rétablie.",
+                               tag="airzone_flexa_electrical")
 
     async def _run(self):
         domain, service = self.service.split(".", 1)

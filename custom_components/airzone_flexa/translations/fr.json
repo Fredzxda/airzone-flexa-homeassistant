@@ -698,7 +698,10 @@
         "name": "Zone {zone} – présence du Tacto"
       },
       "power_qualified": {
-        "name": "Autorisation électrique qualifiée"
+        "name": "Qualification électrique"
+      },
+      "power_restart_authorized": {
+        "name": "Autorisation de réinitialisation électrique"
       },
       "zone_enabled": {
         "name": "Zone {zone} – activée"

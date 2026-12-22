@@ -13,7 +13,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entities.extend(ZoneFlag(runtime, zone, key, mask)
                     for zone in runtime.config.zones for key, mask in ZONE_FLAGS)
     if runtime.guard is not None:
-        entities.append(PowerQualified(runtime))
+        entities.extend((PowerQualified(runtime), PowerRestartAuthorized(runtime)))
     async_add_entities(entities)
 
 
@@ -43,6 +43,23 @@ class PowerQualified(AirzoneEntity, BinarySensorEntity):
 
     def __init__(self, runtime):
         super().__init__(runtime, "power_qualified")
+
+    @property
+    def available(self):
+        return self.runtime.started and not self.runtime.closed
+
+    @property
+    def is_on(self):
+        return self.runtime.guard.electrically_qualified()
+
+
+class PowerRestartAuthorized(AirzoneEntity, BinarySensorEntity):
+    """Instantaneous guard status; never an independent authorization."""
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "power_restart_authorized"
+
+    def __init__(self, runtime):
+        super().__init__(runtime, "power_restart_authorized")
 
     @property
     def available(self):

@@ -25,6 +25,7 @@ class SwitchHealth:
         self.switch_revision = 0
         self.power_operation = False
         self.persisted_incoherence = False
+        self._electrically_qualified = False
 
     def _time(self, now):
         if not math.isfinite(now) or (self.last_time is not None and now < self.last_time):
@@ -37,6 +38,7 @@ class SwitchHealth:
             return
         state = state if state in ("on", "off") else "unknown"
         if state != self.state:
+            self._electrically_qualified = False
             self.switch_revision += 1
             self.state = state
             self.on_since = now if state == "on" else None
@@ -59,6 +61,7 @@ class SwitchHealth:
 
     def invalidate(self, now):
         self._time(now)
+        self._electrically_qualified = False
         self.last_probe = None
         self.good_reads = 0
         self.clear = False
@@ -79,6 +82,8 @@ class SwitchHealth:
                 self.events.append("switch_degraded")
         elif not self.degraded:
             self.bad_since = None
+        if self.ready(now):
+            self._electrically_qualified = True
         if self.degraded and self.ready(now):
             self.degraded = False
             self.bad_since = None
@@ -113,6 +118,7 @@ class SwitchHealth:
 
     def hold_incoherence(self, now):
         self._time(now)
+        self._electrically_qualified = False
         self.persisted_incoherence = True
         self.degraded = True
         self.clear = False
@@ -121,6 +127,17 @@ class SwitchHealth:
         self._time(now)
         self.persisted_incoherence = False
         self._evaluate(now)
+
+    def electrically_qualified(self):
+        """Latched electrical evidence, not permission to dispatch a cut.
+
+        Isolated or stale Modbus observations and temporary operational
+        obligations do not revoke established switch evidence. A switch
+        transition, explicit invalidation or durable incoherence does.
+        """
+        return bool(self.configured and self._electrically_qualified
+                    and self.state == "on" and not self.power_operation
+                    and not self.persisted_incoherence and not self.degraded)
 
     def can_restart(self, now):
         return not self.degraded and self.ready(now)

@@ -324,6 +324,7 @@ class AirzoneRuntime:
             tuple((z, self.command_attributes(z)["command_uncertain"]) for z in (*self.config.zones, None)),
             tuple((z, r.state, r.loss_count) for z, r in self.presence.tracker.records.items()),
             None if self.guard is None else (self.guard.state,
+                self.guard.electrically_qualified(),
                 self.guard.can_restart(self.power.clock())))
         if signature != self.last_publication:
             self.last_publication = signature
