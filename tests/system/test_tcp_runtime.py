@@ -388,8 +388,8 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(runtime.manager.suspended)
             self.assertTrue(all(AirzoneZone(runtime, z).available for z in self.config.zones))
 
-    async def blocked_recovery_fixture(self):
-        """Persist a post-power obligation and exhaust the bounded retry."""
+    async def blocked_recovery_fixture(self, *, waiting=False):
+        """Persist a post-power obligation and reach waiting or exhausted retry."""
         self.config = replace(self.config, zones=(1, 2, 3, 4))
         journals, settings = await self.electrical_fixture()
         checkpoint = RecoveryCheckpoint(self.config.controller_id,
@@ -413,11 +413,12 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.server._respond = respond
         runtime = await self.runtime(provision=False, electrical=True)
         runtime.manager.retry_delay = .01
-        runtime.automatic.delays = (.05,)
+        runtime.automatic.delays = (30,) if waiting else (.05,)
         runtime.poller.health_interval = .2
-        await self.until(lambda: runtime.bridge.status == "retry_exhausted")
+        await self.until(lambda: runtime.bridge.status == (
+            "waiting_retry" if waiting else "retry_exhausted"))
         self.assertEqual(await journals.checkpoints.load(), restored)
-        self.assertEqual(runtime.automatic.retries, 1)
+        self.assertEqual(runtime.automatic.retries, 0 if waiting else 1)
         self.assertFalse(runtime.control_available)
         self.assertEqual(self.electrical_calls, [])
         return runtime, journals, settings, restored, original
@@ -460,6 +461,58 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await journals.power.pending())
             self.assertFalse(runtime.control_available)
             self.assertEqual(self.electrical_calls, [])
+
+    async def test_abandon_waiting_retry_cancels_timer_without_stopping_runtime(self):
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture(
+                waiting=True)
+            task = runtime.automatic.task
+            self.assertTrue(runtime.automatic.waiting)
+            self.assertTrue(runtime.abandon_restoration_available)
+            await runtime.async_abandon_restoration()
+            self.assertTrue(task.cancelled())
+            self.assertIsNone(await journals.checkpoints.load())
+            self.assertFalse(runtime.task.done())
+            self.server._respond = original
+            await self.ready(runtime)
+            self.assertFalse(runtime.task.done())
+            self.assertEqual(runtime.automatic.retries, 0)
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
+            self.assertEqual(self.electrical_calls, [])
+
+    async def test_abandon_archive_failure_keeps_checkpoint_and_allows_retry(self):
+        from custom_components.airzone_flexa.verified_store import VerifiedStore, TemporaryStorageError
+        with patch("custom_components.airzone_flexa.runtime.binding_valid", return_value=True):
+            runtime, journals, settings, checkpoint, original = await self.blocked_recovery_fixture(
+                waiting=True)
+            archive_key = f"airzone_flexa.{runtime.entry_id}.abandoned.{checkpoint.recovery_id}"
+            original_save = VerifiedStore.async_save
+
+            async def fail_archive(store, payload):
+                if store.key == archive_key:
+                    raise TemporaryStorageError("Injected archive write failure")
+                await original_save(store, payload)
+
+            with patch.object(VerifiedStore, "async_save", fail_archive):
+                with self.assertRaises(TemporaryStorageError):
+                    await runtime.async_abandon_restoration()
+            self.assertEqual(await journals.checkpoints.load(), checkpoint)
+            self.assertIn("startup", runtime.manager.suspension_reasons)
+            self.assertFalse(runtime.control_available)
+            self.assertEqual(runtime.bridge.status, "settings_recovery_required")
+            self.assertTrue(runtime.abandon_restoration_available)
+            self.assertFalse(runtime.task.done())
+            self.assertEqual(self.electrical_calls, [])
+            self.assertIsNone(await VerifiedStore(self.hass, 1, archive_key).async_load())
+            await runtime.async_abandon_restoration()
+            self.assertIsNone(await journals.checkpoints.load())
+            self.assertEqual((await VerifiedStore(self.hass, 1, archive_key).async_load())[
+                "checkpoint"], checkpoint.export())
+            self.server._respond = original
+            await self.ready(runtime)
+            self.assertFalse(runtime.task.done())
+            self.assertEqual(self.electrical_calls, [])
+            self.assertFalse(any(r.function == 6 for r in self.server.requests))
 
     async def test_blocked_supervision_passive_reads_and_freshness(self):
         from custom_components.airzone_flexa.sensor import AirzoneDiagnostic
