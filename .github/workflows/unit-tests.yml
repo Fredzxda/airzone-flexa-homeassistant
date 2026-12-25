@@ -13,6 +13,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
-      - run: python -m pip install 'pymodbus==3.13.1' 'modbus-connection[tmodbus]==4.12.8' 'tmodbus==1.1.0'
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements/modbus.txt
+      - run: python -m pip install -r .github/requirements/modbus.txt
       - run: timeout 120s python -m unittest discover -s tests/unit -v
