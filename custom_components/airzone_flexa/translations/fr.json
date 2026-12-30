@@ -734,12 +734,14 @@
           "transport_mode": "Protocole de communication",
           "detailed_diagnostics": "Journalisation détaillée (debug)",
           "inter_operation_delay_ms": "Délai inter-opérations Modbus",
-          "modbus_backend": "Moteur Modbus"
+          "modbus_backend": "Moteur Modbus",
+          "read_only_fc04": "FC04 pour les registres en lecture seule (expérimental)"
         },
         "data_description": {
           "inter_operation_delay_ms": "Pause minimale après la fin de chaque échange Modbus, y compris en cas d’erreur (200 à 1 000 ms ; défaut : 200 ms). Un délai élevé peut ralentir la lecture unitaire.",
           "detailed_diagnostics": "Trames brutes pour PyModbus ; opérations et résultats pour TModbus.",
-          "modbus_backend": "PyModbus est le moteur de référence. TModbus est expérimental. Un changement de moteur désactive la récupération électrique automatique jusqu’à réactivation explicite."
+          "modbus_backend": "PyModbus est le moteur de référence. TModbus est expérimental. Un changement de moteur désactive la récupération électrique automatique jusqu’à réactivation explicite.",
+          "read_only_fc04": "Uniquement les lectures périodiques unitaires autorisées ; les blocs mixtes et restaurations restent en FC03. Le changement désactive la récupération électrique automatique jusqu'à réactivation explicite."
         }
       },
       "transport": {

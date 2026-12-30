@@ -154,6 +154,7 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             transport_mode = user_input.get("transport_mode", current.transport_mode)
             backend = user_input.get("modbus_backend", current.modbus_backend)
             detailed = user_input.get("detailed_diagnostics", current.detailed_diagnostics)
+            fc04 = user_input.get("read_only_fc04", current.read_only_fc04)
             try:
                 gap_ms = normalize_gap_ms(user_input.get("inter_operation_delay_ms",
                                                         current.inter_operation_delay_ms))
@@ -164,12 +165,14 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
             elif gap_ms is None:
                 errors["inter_operation_delay_ms"] = "invalid_inter_operation_delay"
             elif (read_mode not in READ_MODES or transport_mode not in TRANSPORT_MODES
-                    or backend not in MODBUS_BACKENDS or type(detailed) is not bool):
+                    or backend not in MODBUS_BACKENDS or type(detailed) is not bool
+                    or type(fc04) is not bool):
                 errors["base"] = "invalid_communication"
             else:
                 pending = {**entry.options, "notification_service": service,
                            "read_mode": read_mode, "transport_mode": transport_mode,
                            "modbus_backend": backend,
+                           "read_only_fc04": fc04,
                            "detailed_diagnostics": detailed,
                            "inter_operation_delay_ms": gap_ms,
                            "automatic_absence_recovery": (
@@ -188,7 +191,8 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                 else:
                     # No automatic electrical recovery during a new backend
                     # or protocol experiment. Requalify it explicitly later.
-                    if backend != current.modbus_backend or transport_mode != current.transport_mode:
+                    if (backend != current.modbus_backend or transport_mode != current.transport_mode
+                            or fc04 != current.read_only_fc04):
                         pending["automatic_absence_recovery"] = False
                     if transport_mode != current.transport_mode:
                         self._pending_options = pending
@@ -203,6 +207,7 @@ class AirzoneOptionsFlow(config_entries.OptionsFlowWithReload):
                 selector.NumberSelector(selector.NumberSelectorConfig(
                     min=MIN_GAP_MS, max=MAX_GAP_MS, step=1, unit_of_measurement="ms",
                     mode=selector.NumberSelectorMode.BOX)),
+            vol.Optional("read_only_fc04", default=current.read_only_fc04): bool,
             vol.Required("detailed_diagnostics", default=current.detailed_diagnostics): bool,
             vol.Optional("notification_service", default=(saved_service if saved_service in choices
                          else _NO_NOTIFICATION)): _choice(choices, "notification_service")}

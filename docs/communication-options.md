@@ -96,3 +96,26 @@ returns. No PyModbus autonomous retries or concurrent clients.
 Wire-operation statistics count every physical attempt, including retry
 failures. Diagnostic zone display availability measures time-weighted
 session availability independently from strict control readiness.
+
+
+## FC04 read-only experiment (0.2.0-dev.6)
+
+The opt-in `read_only_fc04` option defaults to false. Only ordinary
+individual reads of register 9 and the documented zone master (offset 4)
+and measured temperature (offset 10) are eligible. Unknown system words
+(including the provisional register 20 interpretation), all mixed blocks,
+diagnostic/recovery reads, snapshots and write verification stay FC03.
+Burst mode therefore changes only its existing register-9 probe.
+No extra requests, fallback, polling cadence change or new connection.
+Both backends support the same restricted API. Changing the option uses
+the existing guarded reload and disables automatic power recovery until
+explicitly re-enabled. Downloadable diagnostics report logical operations
+by function code in the current session independently of historical totals.
+Hardware comparison on 2026-12-30: 89/100 FC03 and 92/100 FC04 successes
+across two small mixed experiments; no differences in successful paired
+reads. These observations establish feasibility, not a statistically
+significant improvement. Compare register-9 errors in production, holding
+the backend, transport, pacing and polling strategy fixed.
+
+Ordinary startup journal checks no longer imply a restoration notification.
+Actual recovery execution and failed startup routing retain alerts.

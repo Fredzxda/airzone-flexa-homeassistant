@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from .health import HealthGuard
 from .read_mode import READ_UNIT, READ_BURST, READ_MODES
+from .registers import input_register_allowed
 from .presence import PresenceTracker
 from .registers import (
     SYSTEM_MODE, ZONE_PRESENCE, ZONE_STATE, ZONE_TARGET, ZONE_CURRENT,
@@ -23,9 +24,12 @@ class Poller:
     def __init__(self, manager, zones, *, health_interval=15,
                  fast_interval=30, limits_interval=900, read_timeout=4,
                  presence_lifecycle=None, read_mode=READ_UNIT, switch_health=None,
-                 system_bursts=False):
+                 system_bursts=False, read_only_fc04=False):
         if read_mode not in READ_MODES:
             raise ValueError("Invalid read mode")
+        if type(read_only_fc04) is not bool:
+            raise ValueError("Invalid FC04 option")
+        self.read_only_fc04 = read_only_fc04
         self.read_mode = read_mode
         self.system_bursts = system_bursts
         # The independent health probe owns register 9. These blocks never
@@ -63,9 +67,11 @@ class Poller:
         self.diagnostic_mode = False
 
     async def _read(self, address, *, probe=False):
+        options = ({"input_register": True} if self.read_only_fc04
+                   and not self.diagnostic_mode and input_register_allowed(address) else {})
         result = await self.manager.execute(address, timeout=self.read_timeout,
                                             health_probe=probe, max_attempts=1,
-                                            diagnostic=self.diagnostic_mode)
+                                            diagnostic=self.diagnostic_mode, **options)
         now = asyncio.get_running_loop().time()
         value = result.value if result.status == "confirmed" else None
         self._record(address, value, now)

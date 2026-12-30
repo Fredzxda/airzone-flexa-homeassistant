@@ -38,6 +38,7 @@ class AutomaticRecovery:
             raise RuntimeError("Automatic recovery closed")
         if self.task is None or self.task.done():
             self.retries = 0
+            self.startup.recovery_executed = False
             self.last_error = None
             self.task = asyncio.create_task(self._run())
         return self.task

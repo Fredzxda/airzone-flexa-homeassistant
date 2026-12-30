@@ -72,3 +72,28 @@ class BackendWireTests(unittest.IsolatedAsyncioTestCase):
                 await transport.read(9)
         self.assertEqual(len(self.server.requests), 1)
         self.assertEqual(await transport.read(9), 63)
+
+    async def test_fc04_wire_both_backends_and_framings(self):
+        for mode in ("tcp", "rtu_over_tcp"):
+            self.server.rtu = mode == "rtu_over_tcp"
+            for backend in ("pymodbus", "tmodbus"):
+                with self.subTest(mode=mode, backend=backend):
+                    transport = create_transport("127.0.0.1", port=self.server.port,
+                        modbus_backend=backend, transport_mode=mode, gap=.02, timeout=.4)
+                    before = len(self.server.requests)
+                    try:
+                        self.assertEqual(await transport.read_input(9), 63)
+                        with self.assertRaises(ValueError):
+                            await transport.read_input(259)
+                        self.assertEqual(await transport.read(9), 63)
+                        self.server.silent_next.add((4, 9))
+                        with self.assertRaises(TransportError):
+                            await transport.read_input(9)
+                        self.assertEqual(await transport.read_input(9), 63)
+                        self.assertEqual([(r.function, r.address, r.argument)
+                            for r in self.server.requests[before:]],
+                            [(4, 9, 1), (3, 9, 1), (4, 9, 1), (4, 9, 1)])
+                    finally:
+                        await async_close_transport(transport)
+                        await self.wait_disconnected()
+        self.assertEqual(self.server.bad_crc, 0)

@@ -13,7 +13,8 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         notifier = TransitionNotifications(hass, "notify.mobile_app_test")
         notifier.start()
         self.addAsyncCleanup(notifier.close)
-        runtime = SimpleNamespace(bridge=SimpleNamespace(status=None),
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=True), maintenance_task=None,
+            bridge=SimpleNamespace(status=None),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
             presence=SimpleNamespace(tracker=SimpleNamespace(records={})),
             guard=None, automatic=SimpleNamespace(retries=0, delays=(30, 60, 120, 240, 300),
@@ -45,7 +46,8 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         notifier = TransitionNotifications(hass, "notify.mobile_app_test")
         notifier.start()
         self.addAsyncCleanup(notifier.close)
-        runtime = SimpleNamespace(bridge=SimpleNamespace(status="normal"),
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=True), maintenance_task=None,
+            bridge=SimpleNamespace(status="normal"),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
             presence=SimpleNamespace(tracker=SimpleNamespace(records={})),
             guard=None, automatic=SimpleNamespace(retries=0, delays=(30, 60, 120, 240, 300),
@@ -74,7 +76,8 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             events.clear()
             return result
         guard = SimpleNamespace(electrically_qualified=lambda: True, drain_events=drain)
-        runtime = SimpleNamespace(bridge=SimpleNamespace(status="recovering"),
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=True), maintenance_task=None,
+            bridge=SimpleNamespace(status="recovering"),
             automatic=SimpleNamespace(retries=1, delays=(30, 60, 120, 240, 300),
                 task=SimpleNamespace(done=lambda: False)),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
@@ -100,7 +103,8 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         notifier.start()
         self.addAsyncCleanup(notifier.close)
         record = SimpleNamespace(loss_count=0, open_loss_at=None, last_confirmed=True)
-        runtime = SimpleNamespace(bridge=SimpleNamespace(status="normal"),
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=True), maintenance_task=None,
+            bridge=SimpleNamespace(status="normal"),
             automatic=SimpleNamespace(retries=0, delays=(30,),
                 task=SimpleNamespace(done=lambda: True)),
             poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
@@ -119,3 +123,55 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([d["data"]["tag"] for d in delivered],
             ["airzone_flexa_communication", "airzone_flexa_zone_1",
              "airzone_flexa_communication", "airzone_flexa_zone_1"])
+
+    async def test_clean_startup_and_reload_do_not_emit_recovery(self):
+        delivered = []
+        async def call(domain, service, data, **kwargs):
+            delivered.append(data)
+        hass = SimpleNamespace(config=SimpleNamespace(language="fr"),
+                               services=SimpleNamespace(async_call=call))
+        notifier = TransitionNotifications(hass, "notify.mobile_app_test")
+        notifier.start()
+        self.addAsyncCleanup(notifier.close)
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=False),
+            maintenance_task=None, bridge=SimpleNamespace(status="recovering"),
+            automatic=SimpleNamespace(retries=0, delays=(30,), task=SimpleNamespace(done=lambda: False)),
+            poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
+            presence=SimpleNamespace(tracker=SimpleNamespace(records={})), guard=None)
+        notifier.observe(runtime)
+        runtime.automatic.task = SimpleNamespace(done=lambda: True)
+        runtime.bridge.status = "normal"
+        notifier.observe(runtime)
+        await notifier.queue.join()
+        self.assertEqual(delivered, [])
+        runtime.bridge.status = "recovering"
+        runtime.automatic.task = SimpleNamespace(done=lambda: False)
+        notifier.observe(runtime)
+        runtime.startup.recovery_executed = True
+        runtime.automatic.task = SimpleNamespace(done=lambda: True)
+        runtime.bridge.status = "normal"
+        notifier.observe(runtime)
+        await notifier.queue.join()
+        self.assertEqual(len(delivered), 1)
+        self.assertIn("Pilotage rétabli", delivered[0]["message"])
+
+    async def test_startup_error_is_not_silenced(self):
+        delivered = []
+        async def call(domain, service, data, **kwargs):
+            delivered.append(data)
+        hass = SimpleNamespace(config=SimpleNamespace(language="fr"),
+                               services=SimpleNamespace(async_call=call))
+        notifier = TransitionNotifications(hass, "notify.mobile_app_test")
+        notifier.start()
+        self.addAsyncCleanup(notifier.close)
+        runtime = SimpleNamespace(startup=SimpleNamespace(recovery_executed=False),
+            maintenance_task=None, bridge=SimpleNamespace(status="recovering"),
+            automatic=SimpleNamespace(retries=0, delays=(30,), task=SimpleNamespace(done=lambda: False)),
+            poller=SimpleNamespace(health=SimpleNamespace(tripped=False)),
+            presence=SimpleNamespace(tracker=SimpleNamespace(records={})), guard=None)
+        notifier.observe(runtime)
+        runtime.bridge.status = "intervention_required"
+        notifier.observe(runtime)
+        await notifier.queue.join()
+        self.assertEqual(len(delivered), 1)
+        self.assertIn("intervention Airzone est nécessaire", delivered[0]["message"])

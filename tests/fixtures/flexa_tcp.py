@@ -156,14 +156,14 @@ class FlexaTCP:
             return bytes((function | 0x80, code))
         if unit != self.unit:
             return error(11)
-        if function == 3:
+        if function in (3, 4):
             if not 1 <= argument <= 125:
                 return error(3)
             if argument > 1 and address in self.reject_bursts:
                 return error(2)
             if any(a not in self.words for a in range(address, address + argument)):
                 return error(2)
-            return bytes((3, 2 * argument)) + struct.pack(
+            return bytes((function, 2 * argument)) + struct.pack(
                 ">" + "H" * argument, *(self.words[a] for a in range(address, address + argument)))
         if function == 6:
             # Only known writable registers are allowed. Acknowledging a

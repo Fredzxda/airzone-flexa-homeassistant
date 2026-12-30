@@ -15,6 +15,7 @@ from modbus_connection import (
 from modbus_connection.tmodbus import ModbusConnection
 
 from .command_manager import TransportError
+from .registers import input_register_allowed
 from .read_mode import DEFAULT_TRANSPORT, TRANSPORT_MODES, TRANSPORT_RTU_TCP
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,6 +96,9 @@ class TModbusTransport:
                 if operation == "read":
                     result = self._words(
                         await self.unit.read_holding_registers(address, count), count)
+                elif operation == "read_input":
+                    result = self._words(
+                        await self.unit.read_input_registers(address, count), count)
                 else:
                     await self.unit.write_register(address, value)
                     result = None
@@ -134,6 +138,11 @@ class TModbusTransport:
 
     async def read(self, address: int) -> int:
         return (await self._request("read", address, count=1))[0]
+
+    async def read_input(self, address: int) -> int:
+        if not input_register_allowed(address):
+            raise ValueError("FC04 address not whitelisted")
+        return (await self._request("read_input", address, count=1))[0]
 
     async def read_burst(self, address: int, count: int) -> tuple[int, ...]:
         if (type(count) is not int or type(address) is not int
