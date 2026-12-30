@@ -1030,3 +1030,30 @@ class TCPRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.2)
                 writes = [r for r in self.server.requests if r.function == 6 and r.address == 4]
                 self.assertEqual(len(writes), 1)
+
+    async def test_fc04_periodic_polling_mixed_bursts_and_write_readback(self):
+        for backend in ("pymodbus", "tmodbus"):
+            with self.subTest(backend=backend):
+                self.config = replace(self.config, read_only_fc04=True, modbus_backend=backend)
+                before = len(self.server.requests)
+                runtime = await self.runtime(provision=backend == "pymodbus")
+                await self.ready(runtime)
+                requests = self.server.requests[before:]
+                self.assertEqual([(r.function, r.address, r.argument) for r in requests],
+                    [(4, 9, 1), (3, 0, 9), (3, 10, 11), (3, 21, 4)] +
+                    [(3, z * 256, 11) for z in range(1, 7)])
+                for address in (0, 4, 20, 259, 257, 258):
+                    with self.assertRaises(ValueError):
+                        await runtime.manager.execute(address, input_register=True)
+                with self.assertRaises(ValueError):
+                    await runtime.manager.execute(9, input_register=True, value=15)
+                with self.assertRaises(ValueError):
+                    await runtime.manager.execute(9, input_register=True, count=2)
+                result = await runtime.manager.execute(259, value=245, max_attempts=1)
+                self.assertEqual(result.status, "confirmed")
+                self.assertEqual(self.server.words[259], 245)
+                self.assertTrue(all(r.address == 9 for r in self.server.requests[before:]
+                                    if r.function == 4))
+                self.assertEqual(runtime.manager.transport.function_codes["fc04.success"], 1)
+                await runtime.close()
+                self.server.words[259] = 220

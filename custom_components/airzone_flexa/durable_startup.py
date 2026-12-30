@@ -19,6 +19,7 @@ class DurableStartup:
         self.lock = asyncio.Lock()
         self.attempt_id = 0
         self.retryable = False
+        self.recovery_executed = False
 
     async def retry(self, *, expected_attempt=None, expected_epoch=None):
         """Explicit retry of a blocked startup, never a new recovery request."""
@@ -73,6 +74,7 @@ class DurableStartup:
                         return "switch_intervention"
                     # Restore power before reading potentially corrupt settings.
                     # Only ON commands are permitted by recover_interrupted.
+                    self.recovery_executed = True
                     try:
                         await self.power.recover_interrupted()
                     except PowerError:
@@ -152,6 +154,7 @@ class DurableStartup:
                             or checkpoint.switch_id != self.journal.switch_id):
                         self.retryable = True
                         return "power_recovery_required"
+                    self.recovery_executed = True
                     failures = await self.recovery.resume_after_unconfirmed_power(expected=checkpoint)
                     if failures:
                         self.retryable = self._transient_failures(failures)
@@ -177,6 +180,7 @@ class DurableStartup:
                     # The resumed coordinator will validate again before writes.
                     self.manager.resume(reason="manual")
                 self.manager.resume(reason="startup")
+                self.recovery_executed = True
                 failures = await self.recovery.resume()
                 if failures:
                     self.retryable = self._transient_failures(failures)

@@ -102,8 +102,9 @@ class TransitionNotifications:
         attempt = min(maximum, 1 + automatic.retries)
         transient = {"recovering", "waiting_retry"}
         terminal = {"normal", "degraded"}
+        actual_recovery = runtime.startup.recovery_executed
         if status in transient:
-            if active:
+            if active and (actual_recovery or status == "waiting_retry"):
                 self.last_automatic_attempt = (attempt, maximum)
                 progress = (status, attempt, maximum)
                 if progress != self.last_progress:
@@ -117,7 +118,7 @@ class TransitionNotifications:
                                    f"Récupération automatique : tentative {attempt}/{maximum}. Aucune intervention nécessaire.",
                                    tag="airzone_flexa_recovery")
                     self.last_progress = progress
-            elif self.last_status not in transient:
+            elif not active and runtime.maintenance_task is not None and not runtime.maintenance_task.done() and self.last_progress is None:
                 self.last_automatic_attempt = None
                 self.last_progress = ("manual",)
                 self._emit("Reset and restoration in progress. No action required.",
@@ -129,9 +130,20 @@ class TransitionNotifications:
                 self._emit("Recovery requires attention" + count + " (" + status + "). Open Home Assistant Repairs.",
                            "Une intervention Airzone est nécessaire" + count + " (" + status + "). Ouvrez Réparations dans Home Assistant.",
                            tag="airzone_flexa_recovery")
-            elif self.last_status is not None and self.last_status not in terminal:
-                count = ("" if self.last_automatic_attempt is None else
-                         " (" + "/".join(map(str, self.last_automatic_attempt)) + ")")
+            elif (self.last_status is not None and self.last_status not in terminal
+                  and (actual_recovery or self.last_progress is not None
+                       or self.last_status not in transient)):
+                completed_attempt = self.last_automatic_attempt
+                # A repair after a published failure is not completion of the
+                # previous automatic task, even if recovery_executed is latched.
+                if (completed_attempt is None and actual_recovery
+                        and self.last_status in transient
+                        and automatic.task is not None and not active
+                        and automatic.status in terminal
+                        and self.last_progress != ("manual",)):
+                    completed_attempt = (attempt, maximum)
+                count = ("" if completed_attempt is None else
+                         " (" + "/".join(map(str, completed_attempt)) + ")")
                 if status == "degraded":
                     self._emit("Control restored" + count + "; electrical protection not yet qualified.",
                                "Pilotage rétabli" + count + " ; protection électrique dégradée, requalification en attente.",

@@ -407,3 +407,27 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(fresh.guard.can_restart(fresh.power.clock()))
         self.assertEqual(self.server.power_events, [])
         self.assertFalse(any(r.function == 6 for r in self.server.requests))
+
+    async def test_fc04_option_reload_and_rollback_are_silent(self):
+        delivered = []
+        async def handler(call) -> None:
+            delivered.append(dict(call.data))
+        self.hass.services.async_register("notify", "mobile_app_test_phone", handler)
+        entry = await self.enroll()
+        for enabled in (True, False):
+            old = entry.runtime_data
+            before = len(self.server.requests)
+            flow = await self.hass.config_entries.options.async_init(entry.entry_id)
+            result = await self.hass.config_entries.options.async_configure(flow["flow_id"], {
+                "read_mode": "burst", "transport_mode": "tcp",
+                "modbus_backend": "pymodbus", "read_only_fc04": enabled,
+                "detailed_diagnostics": False, "notification_service": "notify.mobile_app_test_phone"})
+            self.assertEqual(result["type"], "create_entry")
+            await self.until(lambda old=old: entry.runtime_data is not None and entry.runtime_data is not old)
+            await self.ready(entry)
+            self.assertEqual(entry.runtime_data.config.read_only_fc04, enabled)
+            self.assertEqual(entry.options["read_only_fc04"], enabled)
+            requests = self.server.requests[before:]
+            self.assertTrue(any(r.function == (4 if enabled else 3) and r.address == 9 for r in requests))
+            self.assertTrue(all(r.address == 9 for r in requests if r.function == 4))
+            self.assertFalse(any("recovery" in d.get("data", {}).get("tag", "") for d in delivered))

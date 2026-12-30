@@ -130,3 +130,15 @@ class AutomaticRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(close, 2)
         self.assertEqual(await task, "normal")
         self.assertEqual(self.delays, [])
+
+    async def test_actual_recovery_marker_distinguishes_clean_startup(self):
+        startup = self.setup_case()
+        auto = self.coordinator(startup)
+        self.assertEqual(await auto.start(), "normal")
+        self.assertFalse(startup.recovery_executed)
+        self.checkpoints.load.return_value = None
+        self.marker["pending"] = True
+        self.assertEqual(await auto.start(), "normal")
+        self.assertTrue(startup.recovery_executed)
+        self.assertEqual(await auto.start(), "normal")
+        self.assertFalse(startup.recovery_executed)

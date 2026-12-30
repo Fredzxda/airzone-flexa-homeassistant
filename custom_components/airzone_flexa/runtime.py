@@ -56,6 +56,7 @@ class RuntimeConfig:
     detailed_diagnostics: bool = False
     inter_operation_delay_ms: int = DEFAULT_GAP_MS
     modbus_backend: str = DEFAULT_BACKEND
+    read_only_fc04: bool = False
 
     def __post_init__(self):
         if (type(self.inter_operation_delay_ms) is not int
@@ -71,6 +72,7 @@ class RuntimeConfig:
                 or self.read_mode not in READ_MODES
                 or self.transport_mode not in TRANSPORT_MODES
                 or self.modbus_backend not in MODBUS_BACKENDS
+                or type(self.read_only_fc04) is not bool
                 or type(self.detailed_diagnostics) is not bool
                 or (self.switch_id is not None and (
                     not isinstance(self.switch_id, str)
@@ -92,7 +94,8 @@ class RuntimeConfig:
                    options.get("transport_mode", data.get("transport_mode", DEFAULT_TRANSPORT)),
                    options.get("detailed_diagnostics", False),
                    normalize_gap_ms(options.get("inter_operation_delay_ms", DEFAULT_GAP_MS)),
-                   options.get("modbus_backend", data.get("modbus_backend", DEFAULT_BACKEND)))
+                   options.get("modbus_backend", data.get("modbus_backend", DEFAULT_BACKEND)),
+                   options.get("read_only_fc04", False))
 
 
 class AirzoneRuntime:
@@ -147,7 +150,7 @@ class AirzoneRuntime:
         self.automatic = AutomaticRecovery(self.startup)
         self.poller = Poller(self.manager, config.zones, presence_lifecycle=self.presence,
                              read_mode=config.read_mode, switch_health=self.guard,
-                             system_bursts=True,
+                             system_bursts=True, read_only_fc04=config.read_only_fc04,
                              # Keep the original I/O budget when the configured
                              # spacing grows; do not extend transport timeout.
                              read_timeout=4 + (config.inter_operation_delay_ms - DEFAULT_GAP_MS) / 1000)

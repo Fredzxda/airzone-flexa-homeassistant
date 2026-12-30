@@ -9,9 +9,11 @@ async def async_get_config_entry_diagnostics(hass, entry):
                               "read_mode": runtime.poller.read_mode,
                               "transport_mode": runtime.config.transport_mode,
                               "modbus_backend": runtime.config.modbus_backend,
+                              "read_only_fc04": runtime.config.read_only_fc04,
                               "detailed_diagnostics": runtime.config.detailed_diagnostics,
                               "inter_operation_delay_ms": runtime.config.inter_operation_delay_ms},
             "transport_session": dict(getattr(runtime.transport, "events", {})),
+            "function_code_session": dict(runtime.manager.transport.function_codes),
             "runtime": supervision(runtime)}
 
     # Read only the durable stage, never the saved temperatures or identities.

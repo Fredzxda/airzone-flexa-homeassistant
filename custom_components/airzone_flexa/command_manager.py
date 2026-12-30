@@ -3,7 +3,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Protocol
 
-from .registers import masked_value
+from .registers import masked_value, input_register_allowed
 from .statistics import PersistentStatistics, MeteredTransport
 
 
@@ -13,6 +13,7 @@ class TransportError(Exception):
 
 class Transport(Protocol):
     async def read(self, address: int) -> int: ...
+    async def read_input(self, address: int) -> int: ...
     async def read_burst(self, address: int, count: int) -> tuple[int, ...]: ...
     async def write(self, address: int, value: int) -> None: ...
 
@@ -108,7 +109,11 @@ class CommandManager:
 
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
-                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1, blocked_probe=False) -> Result:
+                      presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1, blocked_probe=False, input_register=False) -> Result:
+        if (type(input_register) is not bool or (input_register and (
+                not input_register_allowed(address) or count != 1 or value is not None
+                or owner is not None or presence_mask or diagnostic or blocked_probe))):
+            raise ValueError("FC04 restricted to whitelisted ordinary unit reads")
         if type(count) is not int or not 1 <= count <= 125 or address + count > 65536:
             raise ValueError("Invalid read count")
         if count > 1 and (value is not None or health_probe or owner is not None or presence_mask):
@@ -195,7 +200,8 @@ class CommandManager:
                                     raise TransportError("Invalid burst response")
                                 observed = tuple(words)
                             else:
-                                observed = await self.transport.read(address)
+                                observed = await (self.transport.read_input(address) if input_register
+                                                  else self.transport.read(address))
                             if obsolete.is_set():
                                 return finish("superseded", observed, attempts)
                             if generation != self.generation:

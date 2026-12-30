@@ -9,6 +9,7 @@ from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 from .command_manager import TransportError
+from .registers import input_register_allowed
 from .read_mode import DEFAULT_TRANSPORT, TRANSPORT_MODES, TRANSPORT_RTU_TCP
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,6 +89,12 @@ class ModbusTransport:
     async def read(self, address: int) -> int:
         response = await self._request(self.client.read_holding_registers,
                                        address, count=1)
+        return self._words(response, 1)[0]
+
+    async def read_input(self, address: int) -> int:
+        if not input_register_allowed(address):
+            raise ValueError("FC04 address not whitelisted")
+        response = await self._request(self.client.read_input_registers, address, count=1)
         return self._words(response, 1)[0]
 
     async def read_burst(self, address: int, count: int) -> tuple[int, ...]:

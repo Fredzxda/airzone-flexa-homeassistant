@@ -53,3 +53,14 @@ def present_zones(word: int) -> tuple[int, ...]:
     if not 0 <= word <= 65535:
         raise ValueError("Invalid register word")
     return tuple(z for z in range(1, MAX_ZONES + 1) if word & (1 << (z - 1)))
+
+
+# Only established consultative words; unknown words and mixed blocks stay FC03.
+READ_ONLY_REGISTERS = frozenset({ZONE_PRESENCE} | {
+    zone_address(zone, offset) for zone in range(1, MAX_ZONES + 1)
+    for offset in (ZONE_MASTER, ZONE_CURRENT)
+})
+
+
+def input_register_allowed(address):
+    return type(address) is int and address in READ_ONLY_REGISTERS

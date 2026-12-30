@@ -120,6 +120,7 @@ class MeteredTransport:
     def __init__(self, transport, statistics):
         self.transport = transport
         self.statistics = statistics
+        self.function_codes = Counter()
 
     async def _call(self, kind, address, *args):
         import asyncio
@@ -133,10 +134,16 @@ class MeteredTransport:
             outcome = "cancelled"
             raise
         finally:
-            self.statistics.operation(kind, address, outcome, monotonic() - start)
+            fc = {"read": "03", "read_burst": "03", "read_input": "04", "write": "06"}[kind]
+            self.function_codes[f"fc{fc}.{outcome}"] += 1
+            self.statistics.operation("read" if kind == "read_input" else kind,
+                                      address, outcome, monotonic() - start)
 
     async def read(self, address):
         return await self._call("read", address)
+
+    async def read_input(self, address):
+        return await self._call("read_input", address)
 
     async def read_burst(self, address, count):
         return await self._call("read_burst", address, count)
