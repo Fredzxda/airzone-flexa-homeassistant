@@ -110,9 +110,9 @@ class CommandManager:
     async def execute(self, address: int, *, value: int | None = None,
                       mask: int = 0xffff, timeout: float = 120,
                       presence_mask: int = 0, health_probe: bool = False, max_attempts: int | None = None, owner=None, diagnostic=False, count: int = 1, blocked_probe=False, input_register=False) -> Result:
-        if (type(input_register) is not bool or input_register and (
+        if (type(input_register) is not bool or (input_register and (
                 not input_register_allowed(address) or count != 1 or value is not None
-                or owner is not None or presence_mask or diagnostic or blocked_probe)):
+                or owner is not None or presence_mask or diagnostic or blocked_probe))):
             raise ValueError("FC04 restricted to whitelisted ordinary unit reads")
         if type(count) is not int or not 1 <= count <= 125 or address + count > 65536:
             raise ValueError("Invalid read count")

@@ -410,7 +410,7 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fc04_option_reload_and_rollback_are_silent(self):
         delivered = []
-        async def handler(call):
+        async def handler(call) -> None:
             delivered.append(dict(call.data))
         self.hass.services.async_register("notify", "mobile_app_test_phone", handler)
         entry = await self.enroll()
@@ -423,7 +423,7 @@ class NativeLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "modbus_backend": "pymodbus", "read_only_fc04": enabled,
                 "detailed_diagnostics": False, "notification_service": "notify.mobile_app_test_phone"})
             self.assertEqual(result["type"], "create_entry")
-            await self.until(lambda: entry.runtime_data is not None and entry.runtime_data is not old)
+            await self.until(lambda old=old: entry.runtime_data is not None and entry.runtime_data is not old)
             await self.ready(entry)
             self.assertEqual(entry.runtime_data.config.read_only_fc04, enabled)
             self.assertEqual(entry.options["read_only_fc04"], enabled)

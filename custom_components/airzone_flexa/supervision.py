@@ -134,7 +134,13 @@ class TransitionNotifications:
                   and (actual_recovery or self.last_progress is not None
                        or self.last_status not in transient)):
                 completed_attempt = self.last_automatic_attempt
-                if completed_attempt is None and actual_recovery and self.last_progress != ("manual",):
+                # A repair after a published failure is not completion of the
+                # previous automatic task, even if recovery_executed is latched.
+                if (completed_attempt is None and actual_recovery
+                        and self.last_status in transient
+                        and automatic.task is not None and not active
+                        and automatic.status in terminal
+                        and self.last_progress != ("manual",)):
                     completed_attempt = (attempt, maximum)
                 count = ("" if completed_attempt is None else
                          " (" + "/".join(map(str, completed_attempt)) + ")")
