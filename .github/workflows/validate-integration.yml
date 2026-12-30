@@ -5,8 +5,31 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+# Superseded dev pushes cannot qualify a release; keep other runs independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/'))) && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
+  reuse-qualified-push:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check identical tree and successful push
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_reuse.py --workflow .github/workflows/validate-integration.yml
   release-version:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -15,11 +38,15 @@ jobs:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: python3 scripts/release_policy.py --branch "$BRANCH"
   hassfest:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: home-assistant/actions/hassfest@master
   hacs:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

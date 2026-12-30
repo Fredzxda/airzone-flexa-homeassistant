@@ -1,0 +1,2 @@
+-r modbus.txt
+homeassistant==2026.12.3

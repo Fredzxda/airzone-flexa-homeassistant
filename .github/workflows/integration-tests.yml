@@ -5,46 +5,90 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+# Superseded dev pushes cannot qualify a release; keep other runs independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/'))) && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
+  reuse-qualified-push:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check identical tree and successful push
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_reuse.py --workflow .github/workflows/integration-tests.yml
   integration-tests:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
-      - run: python -m pip install 'pymodbus==3.13.1' 'modbus-connection[tmodbus]==4.12.8' 'tmodbus==1.1.0'
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements/modbus.txt
+      - run: python -m pip install -r .github/requirements/modbus.txt
       - run: timeout 120s python -m unittest discover -s tests/integration -v
   storage-tests:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
-      - run: python -m pip install 'homeassistant==2026.12.3' 'pymodbus==3.13.1' 'modbus-connection[tmodbus]==4.12.8' 'tmodbus==1.1.0'
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements/modbus.txt
+            .github/requirements/homeassistant.txt
+      - run: python -m pip install -r .github/requirements/homeassistant.txt
       - run: timeout 120s python -m unittest discover -s tests/integration/storage -v
 
   system-tests:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
-      - run: python -m pip install 'homeassistant==2026.12.3' 'pymodbus==3.13.1' 'modbus-connection[tmodbus]==4.12.8' 'tmodbus==1.1.0'
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements/modbus.txt
+            .github/requirements/homeassistant.txt
+      - run: python -m pip install -r .github/requirements/homeassistant.txt
       - run: timeout 240s python -m unittest discover -s tests/system -v
 
   lifecycle-tests:
+    needs: reuse-qualified-push
+    if: ${{ always() && !cancelled() && (needs.reuse-qualified-push.result == 'skipped' || (needs.reuse-qualified-push.result == 'success' && needs.reuse-qualified-push.outputs.reuse != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
-      - run: python -m pip install 'homeassistant==2026.12.3' 'pymodbus==3.13.1' 'modbus-connection[tmodbus]==4.12.8' 'tmodbus==1.1.0'
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            .github/requirements/modbus.txt
+            .github/requirements/homeassistant.txt
+      - run: python -m pip install -r .github/requirements/homeassistant.txt
       - run: timeout 120s python -m unittest discover -s tests/lifecycle -v
